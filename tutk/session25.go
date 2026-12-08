@@ -95,6 +95,11 @@ func (s *Session25) SessionRead(chID byte, cmd []byte) (res int) {
 
 	switch cmd[0] {
 	case 0x03, 0x05, 0x07:
+		dumpf("RX ch=%02x fl=%02x len=%d raw=%x", cmd[0], cmd[1], len(cmd), cmd[:min(len(cmd), 36)])
+		if shouldDrop() {
+			dumpf("DROP ch=%02x", cmd[0])
+			return
+		}
 		for i := 0; cmd != nil; i++ {
 			res = s.handleChunk(cmd, i == 0)
 			cmd = s.rb.Pop()
@@ -157,6 +162,7 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	}
 
 	seq := binary.LittleEndian.Uint16(cmd2[2:])
+	dumpf("CH ch=%02x seq=%d chk=%v c2=%x", cmd[0], seq, checkSeq, cmd2[:20])
 
 	if checkSeq {
 		if s.rb.Check(seq) {
@@ -201,6 +207,7 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	// 当成帧尾切掉：软件解码能容忍截断的 CABAC 数据（最后几个 CTU 花掉），
 	// VideoToolbox 会直接拒绝整帧。
 	if len(s.waitData) < frameInfoLen {
+		dumpf("LOST ch=%02x seq=%d want=%d (short)", cmd[0], seq, s.waitCSeq)
 		s.waitData = s.waitData[:0]
 		if !audio {
 			s.lost.Add(1)
@@ -211,6 +218,7 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	s.waitBusy = false
 	n := len(s.waitData) - frameInfoLen
 	packetData := [2][]byte{bytes.Clone(s.waitData[n:]), bytes.Clone(s.waitData[:n])}
+	dumpf("FR ch=%02x n=%d tail=%x head=%x", cmd[0], n, packetData[0], packetData[1][:min(n, 16)])
 
 	// 运行时校验：帧尾第一个字节必须是已知编码类型。
 	// 每帧都查（只多一次查表），对不上就计数，首次打日志。
@@ -229,6 +237,7 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	default:
 		// 队列满，丢最旧的一帧保最新的。被丢的那帧可能是音频，
 		// 按它自己的帧尾首字节判断，别把音频的丢包算成视频的。
+		dumpf("QDROP")
 		select {
 		case old := <-s.rawPkt:
 			if len(old[0]) > 0 && IsVideoCodec(old[0][0]) {
@@ -376,6 +385,7 @@ func (r *ReorderBuffer) Pop() []byte {
 		if r.Available() > 0 {
 			return nil
 		}
+		dumpf("SKIP seq=%d", r.seq)
 		r.skipped.Add(1)
 		r.Next() // drop item
 	}
