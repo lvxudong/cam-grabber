@@ -56,6 +56,12 @@ type ClientConfig struct {
 	// own session found it; zero is 3.5.
 	Version Version
 
+	// DistinctCandidateIV makes the candidate frame use its own GCM IV
+	// instead of reusing the offer's. Reusing a nonce under the same key
+	// leaks the XOR of the two plaintexts; whether the monitor accepts a
+	// different IV is not verified, so this stays off by default.
+	DistinctCandidateIV bool
+
 	OnVideo func(*VideoFrame)
 	OnAudio func(*AudioFrame)
 	// OnClosed reports, once, a stream that died while open: a media read
@@ -198,6 +204,9 @@ func (c *Client) connect(life, setup context.Context, ip net.IP) error {
 		return err
 	}
 	offer, err := NewOffer(c.cfg.UID, c.cfg.DeviceID, local.Ufrag, local.Pwd)
+	if err == nil && c.cfg.DistinctCandidateIV {
+		offer.UseDistinctCandidateIV()
+	}
 	if err != nil {
 		return err
 	}

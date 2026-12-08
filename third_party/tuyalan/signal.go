@@ -79,9 +79,11 @@ type Offer struct {
 	SessionID string
 	TraceID   string
 	IV        []byte
-	AESKey    string // 16 ASCII characters, sent hex-encoded in the SDP
-	ICEUfrag  string
-	ICEPwd    string
+	// CandidateIV 用于加密 candidate 帧；长度不对时退回 IV。
+	CandidateIV []byte
+	AESKey      string // 16 ASCII characters, sent hex-encoded in the SDP
+	ICEUfrag    string
+	ICEPwd      string
 	// ICEServers is what the monitor calls the token. It gathers no candidates
 	// at all when this is empty.
 	ICEServers []ICEServer
@@ -102,16 +104,17 @@ func NewOffer(uid, deviceID, iceUfrag, icePwd string) (*Offer, error) {
 	now := time.Now().Unix()
 	trace := strings.ToUpper(uuid.NewString())
 	return &Offer{
-		UID:        uid,
-		DeviceID:   deviceID,
-		SessionID:  fmt.Sprintf("%s%d%s", deviceID, now, suffix),
-		TraceID:    fmt.Sprintf("%s_%s_%d", trace, deviceID, now*1000),
-		Path:       PathLAN,
-		IV:         IVFromTraceID(trace),
-		AESKey:     key,
-		ICEUfrag:   iceUfrag,
-		ICEPwd:     icePwd,
-		ICEServers: placeholderICEServers(),
+		UID:         uid,
+		DeviceID:    deviceID,
+		SessionID:   fmt.Sprintf("%s%d%s", deviceID, now, suffix),
+		TraceID:     fmt.Sprintf("%s_%s_%d", trace, deviceID, now*1000),
+		Path:        PathLAN,
+		IV:          IVFromTraceID(trace),
+		CandidateIV: IVFromTraceID(trace),
+		AESKey:      key,
+		ICEUfrag:    iceUfrag,
+		ICEPwd:      icePwd,
+		ICEServers:  placeholderICEServers(),
 	}, nil
 }
 
@@ -240,7 +243,17 @@ func (o *Offer) SendOffer(s *Session) error {
 
 // SendCandidate trickles one local ICE candidate.
 func (o *Offer) SendCandidate(s *Session, candidate string) error {
-	return sendSignal(s, o.IV, o.CandidateFrame(candidate))
+	iv := o.IV
+	if len(o.CandidateIV) == gcmIVLen {
+		iv = o.CandidateIV
+	}
+	return sendSignal(s, iv, o.CandidateFrame(candidate))
+}
+
+// UseDistinctCandidateIV 让 candidate 帧换一个由新 UUID 派生的 IV，
+// 避免和 offer 帧共用 nonce。设备是否接受需要用 --distinct-candidate-iv 实测。
+func (o *Offer) UseDistinctCandidateIV() {
+	o.CandidateIV = IVFromTraceID(strings.ToUpper(uuid.NewString()))
 }
 
 func sendSignal(s *Session, iv []byte, frame SignalFrame) error {
