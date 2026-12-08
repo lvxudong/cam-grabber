@@ -48,6 +48,11 @@ type Session25 struct {
 	waitAudio bool
 	// waitBusy 表示当前有一帧正在拼，还没收到尾分片。
 	waitBusy bool
+
+	// 视频帧号追踪，用于丢帧检测。
+	lastVideoFrame uint32
+	videoFrameSeen bool
+	needKey        bool
 }
 
 const cmdHdrSize25 = 28
@@ -177,19 +182,15 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	// Handle protocol bug "0x20 chunk seq for last chunk" and sometimes
 	// "0x20 chunk seq for first chunk if only one chunk".
 	if binary.LittleEndian.Uint16(cmd2[6:]) == 0 || binary.LittleEndian.Uint16(cmd2[4:]) == 1 {
-		// 新的首分片到来时上一帧还在拼，说明上一帧的尾分片丢了。
-		// 按「上一帧」的通道计数——它可能是音频，不能算进视频的丢帧。
-		if s.waitBusy && !s.waitAudio {
-			s.lost.Add(1)
+		if s.waitBusy {
+			dumpf("INCOMPLETE ch=%02x seq=%d", cmd[0], seq)
 		}
 		s.waitData = s.waitData[:0]
 		s.waitCSeq = seq
 		s.waitAudio = audio
 		s.waitBusy = true
 	} else if seq != s.waitCSeq {
-		if !audio {
-			s.lost.Add(1)
-		}
+		dumpf("SEQ-LOST ch=%02x seq=%d want=%d", cmd[0], seq, s.waitCSeq)
 		return msgMediaLost
 	}
 
@@ -203,32 +204,54 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	s.seqRecvPkt1 = seq
 	_ = s.SessionWrite(0, s.msgAckCounters())
 
-	// FRAMEINFO 是 24 字节，不是 32。用 32 会把每帧最后 8 字节视频数据
-	// 当成帧尾切掉：软件解码能容忍截断的 CABAC 数据（最后几个 CTU 花掉），
-	// VideoToolbox 会直接拒绝整帧。
-	if len(s.waitData) < frameInfoLen {
-		dumpf("LOST ch=%02x seq=%d want=%d (short)", cmd[0], seq, s.waitCSeq)
-		s.waitData = s.waitData[:0]
-		if !audio {
-			s.lost.Add(1)
-		}
-		return msgMediaLost
-	}
+	// 末分片的 cmd2[6:8] 就是这一帧的帧尾长度：视频 24、音频 16。
+	// 上游注释里说的「末分片序号是 0x20」协议 bug 说的就是这个字段，
+	// 别的设备帧尾是 32 字节。所以不能写死长度。
+	tailLen := int(binary.LittleEndian.Uint16(cmd2[6:]))
+	frameNo := binary.LittleEndian.Uint32(cmd2[16:])
+
 	s.waitAudio = false
 	s.waitBusy = false
-	n := len(s.waitData) - frameInfoLen
-	packetData := [2][]byte{bytes.Clone(s.waitData[n:]), bytes.Clone(s.waitData[:n])}
-	dumpf("FR ch=%02x n=%d tail=%x head=%x", cmd[0], n, packetData[0], packetData[1][:min(n, 16)])
 
-	// 运行时校验：帧尾第一个字节必须是已知编码类型。
-	// 每帧都查（只多一次查表），对不上就计数，首次打日志。
-	// 帧尾长度写死成常量换设备时会出错，这里是第一个信号。
-	// 音频帧的帧尾长度和视频不同，不能拿视频的 frameInfoLen 去校验。
+	if tailLen <= 0 || tailLen > len(s.waitData) {
+		dumpf("BADTAIL ch=%02x frame=%d tailLen=%d total=%d", cmd[0], frameNo, tailLen, len(s.waitData))
+		s.waitData = s.waitData[:0]
+		return msgMediaLost
+	}
+
+	n := len(s.waitData) - tailLen
+	packetData := [2][]byte{bytes.Clone(s.waitData[n:]), bytes.Clone(s.waitData[:n])}
+	dumpf("FR ch=%02x frame=%d n=%d tail=%x head=%x", cmd[0], frameNo, n, packetData[0], packetData[1][:min(n, 16)])
+
 	if !audio && !knownCodec(packetData[0][0]) {
 		s.badTail.Add(1)
 		if s.badTail.Load() == 1 {
-			log.Printf("帧尾首字节 0x%02x 不是已知编码类型，frameInfoLen=%d 可能不对",
-				packetData[0][0], frameInfoLen)
+			log.Printf("帧尾首字节 0x%02x 不是已知编码类型，帧尾长度 %d 可能不对",
+				packetData[0][0], tailLen)
+		}
+	}
+
+	// 丢帧检测按视频帧号：cmd2[16:20] 在视频 I/P 帧之间连续递增，
+	// 音频有自己独立的序列。跳号一定意味着丢了整帧——包括只有一个
+	// 分片的 P 帧整帧丢失，那种情况以前完全查不到。
+	// 跳号后丢掉后续帧，直到帧尾的 keyframe 标志出现。
+	if !audio {
+		if s.videoFrameSeen && frameNo != s.lastVideoFrame+1 {
+			dumpf("GAP frame=%d last=%d", frameNo, s.lastVideoFrame)
+			s.lost.Add(int64(frameNo - s.lastVideoFrame - 1))
+			s.needKey = true
+		}
+		s.videoFrameSeen = true
+		s.lastVideoFrame = frameNo
+
+		// 帧尾第 2 字节的最低位是关键帧标志（IDR 是 50 00 01 00，P 是 50 00 00 00）
+		if len(packetData[0]) > 2 && packetData[0][2]&0x01 != 0 {
+			s.needKey = false
+		}
+		if s.needKey {
+			dumpf("DROP-UNTIL-KEY frame=%d", frameNo)
+			s.waitData = s.waitData[:0]
+			return msgMediaLost
 		}
 	}
 
@@ -239,18 +262,12 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 		// 按它自己的帧尾首字节判断，别把音频的丢包算成视频的。
 		dumpf("QDROP")
 		select {
-		case old := <-s.rawPkt:
-			if len(old[0]) > 0 && IsVideoCodec(old[0][0]) {
-				s.lost.Add(1)
-			}
+		case <-s.rawPkt:
 		default:
 		}
 		select {
 		case s.rawPkt <- packetData:
 		default:
-			if IsVideoCodec(packetData[0][0]) {
-				s.lost.Add(1)
-			}
 		}
 	}
 	return msgMediaFrame

@@ -245,7 +245,6 @@ func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, 
 
 	var lastRead int64
 	var lastLost int64
-	resync := false
 	atomic.StoreInt64(&lastRead, time.Now().UnixNano())
 
 	// START 重发：摄像头对 START 不回 ACK，UDP 发送也几乎不报错，
@@ -301,23 +300,14 @@ func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, 
 		}
 		atomic.StoreInt64(&lastRead, time.Now().UnixNano())
 
-		// 会话层丢过帧：后面的 P 帧会参考丢失的帧，继续发只会花屏。
-		// 丢弃直到下一个参数集，从新的 GOP 干净开始。
+		// 丢帧检测在会话层做：按视频帧号判断，跳号就丢到下一个关键帧。
+		// 这里只把累计次数打出来，方便观察。
 		if lost := c.LostFrames(); lost != lastLost {
-			if !resync {
-				log.Printf("会话丢帧 %d 次，等待下一个参数集", lost-lastLost)
-				resync = true
-			}
+			log.Printf("会话丢帧累计 %d 次", lost)
 			lastLost = lost
 		}
 
 		isHeader := nalTypeOf(payload) == 32
-		if resync && !isHeader {
-			continue
-		}
-		if isHeader {
-			resync = false
-		}
 
 		emit(h, f, frames, payload, isHeader)
 	}
