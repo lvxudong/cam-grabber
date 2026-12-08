@@ -112,7 +112,7 @@ func Dial(host, uid, username, password string) (*Conn, error) {
 // LostFrames 返回会话层丢弃的媒体帧数。调用方可以用它判断码流是否连续。
 func (c *Conn) LostFrames() int64 {
 	if s, ok := c.session.(*Session25); ok {
-		return s.lost.Load() + s.rb.skipped.Load()
+		return s.lost.Load()
 	}
 	return 0
 }

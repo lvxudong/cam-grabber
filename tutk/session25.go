@@ -44,6 +44,10 @@ type Session25 struct {
 	lost atomic.Int64
 	// badTail 记录帧尾校验失败的次数，非零说明 frameInfoLen 可能不对。
 	badTail atomic.Int64
+	// waitAudio 记录正在拼的这一帧是不是音频，丢了尾分片时按它归类。
+	waitAudio bool
+	// waitBusy 表示当前有一帧正在拼，还没收到尾分片。
+	waitBusy bool
 }
 
 const cmdHdrSize25 = 28
@@ -167,8 +171,15 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	// Handle protocol bug "0x20 chunk seq for last chunk" and sometimes
 	// "0x20 chunk seq for first chunk if only one chunk".
 	if binary.LittleEndian.Uint16(cmd2[6:]) == 0 || binary.LittleEndian.Uint16(cmd2[4:]) == 1 {
+		// 新的首分片到来时上一帧还在拼，说明上一帧的尾分片丢了。
+		// 按「上一帧」的通道计数——它可能是音频，不能算进视频的丢帧。
+		if s.waitBusy && !s.waitAudio {
+			s.lost.Add(1)
+		}
 		s.waitData = s.waitData[:0]
 		s.waitCSeq = seq
+		s.waitAudio = audio
+		s.waitBusy = true
 	} else if seq != s.waitCSeq {
 		if !audio {
 			s.lost.Add(1)
@@ -196,6 +207,8 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 		}
 		return msgMediaLost
 	}
+	s.waitAudio = false
+	s.waitBusy = false
 	n := len(s.waitData) - frameInfoLen
 	packetData := [2][]byte{bytes.Clone(s.waitData[n:]), bytes.Clone(s.waitData[:n])}
 
@@ -214,17 +227,21 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	select {
 	case s.rawPkt <- packetData:
 	default:
-		// 队列满，丢最旧的一帧保最新的。这一帧已经丢了，
-		// 后面的 P 帧会参考它，必须让上层知道。
-		s.lost.Add(1)
+		// 队列满，丢最旧的一帧保最新的。被丢的那帧可能是音频，
+		// 按它自己的帧尾首字节判断，别把音频的丢包算成视频的。
 		select {
-		case <-s.rawPkt:
+		case old := <-s.rawPkt:
+			if len(old[0]) > 0 && IsVideoCodec(old[0][0]) {
+				s.lost.Add(1)
+			}
 		default:
 		}
 		select {
 		case s.rawPkt <- packetData:
 		default:
-			s.lost.Add(1)
+			if IsVideoCodec(packetData[0][0]) {
+				s.lost.Add(1)
+			}
 		}
 	}
 	return msgMediaFrame
@@ -311,8 +328,8 @@ type ReorderBuffer struct {
 	buf  map[uint16][]byte
 	seq  uint16
 	size int
-	// skipped 记录缓冲满时被跳过的包数，上层用来判断丢帧。
-	// worker 协程写、主协程读，必须用 atomic。
+	// skipped 记录缓冲满时被跳过的包数，只做统计。
+	// 这里分不清被跳过的包属于哪个通道，所以不能直接算成视频丢帧。
 	skipped atomic.Int64
 }
 

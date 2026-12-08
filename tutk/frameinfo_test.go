@@ -94,3 +94,61 @@ func TestKnownCodec(t *testing.T) {
 		}
 	}
 }
+
+// 音频帧丢了尾分片不该计入视频丢帧。
+func TestAudioLossNotCounted(t *testing.T) {
+	s, cli := newTestSession(t)
+	defer cli.Close()
+
+	before := s.lost.Load()
+
+	// 音频帧：先拼一半，然后直接来新的首分片（尾分片丢了）
+	audio := buildMediaCmd(1, false, make([]byte, 100))
+	audio[0] = 0x03
+	s.handleChunk(audio, false)
+
+	next := buildMediaCmd(2, true, make([]byte, 1000))
+	next[0] = 0x05
+	s.handleChunk(next, false)
+
+	if got := s.lost.Load(); got != before {
+		t.Fatalf("音频丢尾分片不应计入视频丢帧，%d -> %d", before, got)
+	}
+}
+
+// 视频帧丢了尾分片必须计入。
+func TestVideoLossCounted(t *testing.T) {
+	s, cli := newTestSession(t)
+	defer cli.Close()
+
+	before := s.lost.Load()
+
+	video := buildMediaCmd(1, false, make([]byte, 1000))
+	video[0] = 0x05
+	s.handleChunk(video, false)
+
+	next := buildMediaCmd(3, true, make([]byte, 1000))
+	next[0] = 0x07
+	s.handleChunk(next, false)
+
+	if got := s.lost.Load(); got == before {
+		t.Fatal("视频丢尾分片应计入丢帧")
+	}
+}
+
+// newTestSession 造一个带假连接的 Session25。
+func newTestSession(t *testing.T) (*Session25, net.Conn) {
+	t.Helper()
+	srv, cli := net.Pipe()
+	go func() {
+		buf := make([]byte, 64)
+		for {
+			if _, err := cli.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+	s := NewSession25(srv, make([]byte, 8))
+	s.rawPkt = make(chan [2][]byte, 8)
+	return s, cli
+}

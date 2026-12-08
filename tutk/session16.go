@@ -40,7 +40,7 @@ func NewSession16(conn net.Conn, sid8 []byte) *Session16 {
 		conn:   conn,
 		sid16:  sid16,
 		rawCmd: make(chan []byte, 10),
-		rawPkt: make(chan [2][]byte, 128),
+		rawPkt: make(chan [2][]byte, 512),
 	}
 }
 
