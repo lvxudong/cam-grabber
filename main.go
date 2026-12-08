@@ -228,6 +228,11 @@ func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, 
 		return err
 	}
 	defer c.Close()
+
+	// ctx 取消时关闭连接，让阻塞中的 ReadPacket 立刻返回。
+	// 否则 Ctrl-C 和 launchd stop 都要等到看门狗超时才会退出。
+	stopOnCancel := context.AfterFunc(ctx, func() { c.Close() })
+	defer stopOnCancel()
 	log.Printf("已连接 %s %s", c.Protocol(), c.Version())
 
 	// Dial 返回时会话可能还没登录完，第一次发 START 会失败，

@@ -131,7 +131,18 @@ func (s *Session25) SessionRead(chID byte, cmd []byte) (res int) {
 	return msgUnknown
 }
 
+// isAudioChunk 判断这条媒体消息是不是音频。
+// cmd[0]: 0x03 音频，0x05 I 帧，0x07 P 帧。三者共用同一套重组逻辑，
+// 所以丢帧计数必须区分，否则音频丢包会让视频进入 resync。
+func isAudioChunk(cmd []byte) bool {
+	return len(cmd) > 0 && cmd[0] == 0x03
+}
+
 func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
+	// 音频丢包不该让视频进入 resync。注意不能直接丢掉音频分片：
+	// 它和视频共用 ACK 序列，跳过会让摄像头认为丢包。
+	audio := isAudioChunk(cmd)
+
 	var cmd2 []byte
 
 	flags := cmd[1]
@@ -159,7 +170,9 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 		s.waitData = s.waitData[:0]
 		s.waitCSeq = seq
 	} else if seq != s.waitCSeq {
-		s.lost.Add(1)
+		if !audio {
+			s.lost.Add(1)
+		}
 		return msgMediaLost
 	}
 
@@ -178,7 +191,9 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	// VideoToolbox 会直接拒绝整帧。
 	if len(s.waitData) < frameInfoLen {
 		s.waitData = s.waitData[:0]
-		s.lost.Add(1)
+		if !audio {
+			s.lost.Add(1)
+		}
 		return msgMediaLost
 	}
 	n := len(s.waitData) - frameInfoLen
@@ -299,7 +314,8 @@ type ReorderBuffer struct {
 	seq  uint16
 	size int
 	// skipped 记录缓冲满时被跳过的包数，上层用来判断丢帧。
-	skipped int64
+	// worker 协程写、主协程读，必须用 atomic。
+	skipped atomic.Int64
 }
 
 // NewReorderBuffer creates a new ReorderBuffer with the given max size.
@@ -345,7 +361,7 @@ func (r *ReorderBuffer) Pop() []byte {
 		if r.Available() > 0 {
 			return nil
 		}
-		r.skipped++
+		r.skipped.Add(1)
 		r.Next() // drop item
 	}
 }

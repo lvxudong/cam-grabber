@@ -76,3 +76,25 @@ func TestReorderSkipOnFull(t *testing.T) {
 		t.Fatalf("应跳过缺失的 0 取到 a，得到 %q", got)
 	}
 }
+
+// Pop 里的 skipped 是 atomic，跨协程读写不能有数据竞争。
+func TestReorderSkippedNoRace(t *testing.T) {
+	r := NewReorderBuffer(2)
+	r.Push(1, []byte("a"))
+	r.Push(2, []byte("b"))
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 1000; i++ {
+			r.Pop()
+		}
+	}()
+
+	var sum int64
+	for i := 0; i < 1000; i++ {
+		sum += r.skipped.Load()
+	}
+	<-done
+	_ = sum
+}
