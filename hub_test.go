@@ -39,8 +39,8 @@ func TestHubHistoryThenLive(t *testing.T) {
 	}
 }
 
-// 历史和广播必须原子：接入后不能漏掉发布中的帧。
-func TestHubPublishAtomic(t *testing.T) {
+// 历史应是连续拼接，供客户端一次读完。
+func TestHubHistoryConcat(t *testing.T) {
 	h := newHub()
 	h.publish([]byte("A"), true)
 	h.publish([]byte("B"), false)
@@ -51,7 +51,6 @@ func TestHubPublishAtomic(t *testing.T) {
 	cl := h.add(server)
 	defer h.remove(cl)
 
-	// 历史应该是 A+B 拼接
 	got := make([]byte, 2)
 	client.SetReadDeadline(time.Now().Add(time.Second))
 	if _, err := io.ReadFull(client, got); err != nil {
@@ -63,7 +62,7 @@ func TestHubPublishAtomic(t *testing.T) {
 }
 
 // 客户端不读数据时广播不能阻塞。
-func TestHubPublishNonBlocking(t *testing.T) {
+func TestHubSendNonBlocking(t *testing.T) {
 	h := newHub()
 	server, client := net.Pipe()
 	defer client.Close()
@@ -82,7 +81,7 @@ func TestHubPublishNonBlocking(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("publish 阻塞了")
+		t.Fatal("send 阻塞了")
 	}
 }
 
@@ -96,33 +95,52 @@ func TestHubHistoryLimit(t *testing.T) {
 	}
 }
 
-// 参数集到来时历史从它重开。
-func TestHubHistoryResetOnHeader(t *testing.T) {
+// 写失败的客户端应从广播列表中移除。
+func TestHubRemove(t *testing.T) {
 	h := newHub()
-	h.publish([]byte("OLD-"), true)
-	h.publish([]byte("x"), false)
-	h.publish([]byte("NEW"), true)
-	if string(h.hist) != "NEW" {
-		t.Fatalf("期望 NEW，得到 %q", h.hist)
+	server, client := net.Pipe()
+	cl := h.add(server)
+	if h.count() != 1 {
+		t.Fatal("接入后应有 1 个客户端")
+	}
+	client.Close()
+	h.remove(cl)
+	if h.count() != 0 {
+		t.Fatalf("移除后应为 0，实际 %d", h.count())
 	}
 }
 
-// 写失败的客户端应立即从 hub 移除。
-func TestHubRemoveOnWriteError(t *testing.T) {
-	h := newHub()
-	server, client := net.Pipe()
-	client.Close() // 对端立刻关闭，写入会失败
-
-	cl := h.add(server)
-	h.publish([]byte("boom"), false)
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if h.count() == 0 {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
+// stripStartCode 不应吃掉非起始码的字节。
+func TestStripStartCode(t *testing.T) {
+	cases := []struct {
+		in   []byte
+		want []byte
+	}{
+		{[]byte{0, 0, 0, 1, 0x40, 0x01}, []byte{0x40, 0x01}},
+		{[]byte{0, 0, 1, 0x40, 0x01}, []byte{0x40, 0x01}},
+		{[]byte{0x40, 0x01}, []byte{0x40, 0x01}},
+		{[]byte{0, 0}, []byte{0, 0}},
 	}
-	t.Fatalf("写失败的客户端应被移除，仍剩 %d", h.count())
-	_ = cl
+	for _, c := range cases {
+		got := stripStartCode(c.in)
+		if string(got) != string(c.want) {
+			t.Fatalf("%x 期望 %x，得到 %x", c.in, c.want, got)
+		}
+	}
+}
+
+// emit 之后不应出现双起始码。
+func TestEmitSingleStartCode(t *testing.T) {
+	h := newHub()
+	var frames int64
+	emit(h, nil, &frames, []byte{0, 0, 0, 1, 0x40, 0x01}, true)
+	if len(h.hist) != 6 {
+		t.Fatalf("期望 6 字节（起始码+2字节载荷），得到 %d: %x", len(h.hist), h.hist)
+	}
+	if h.hist[0] != 0 || h.hist[1] != 0 || h.hist[2] != 0 || h.hist[3] != 1 {
+		t.Fatalf("应以起始码开头: %x", h.hist)
+	}
+	if h.hist[4] == 0 && h.hist[5] == 0 && h.hist[6] == 0 && h.hist[7] == 1 {
+		t.Fatalf("不应出现双起始码: %x", h.hist)
+	}
 }

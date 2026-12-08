@@ -113,7 +113,7 @@ func Dial(host, uid, username, password string) (*Conn, error) {
 // LostFrames 返回会话层丢弃的媒体帧数。调用方可以用它判断码流是否连续。
 func (c *Conn) LostFrames() int64 {
 	if s, ok := c.session.(*Session25); ok {
-		return s.lost.Load()
+		return s.lost.Load() + s.rb.skipped
 	}
 	return 0
 }
@@ -124,9 +124,13 @@ type Conn struct {
 	uid     string
 	session Session
 
-	ver    []byte
-	err    error
-	cmdMu  sync.Mutex
+	ver []byte
+	err error
+	// cmdSerMu 串行化 WriteCommand，会在等 ACK 期间一直持有。
+	cmdSerMu sync.Mutex
+	// ackMu 只保护 cmdAck 指针，不能和等 ACK 混用同一把锁，
+	// 否则 worker 拿不到锁，ACK 永远投递不进来。
+	ackMu  sync.Mutex
 	cmdAck func()
 
 	mu          sync.Mutex
@@ -220,8 +224,8 @@ func (c *Conn) SendCommand(ctrlType uint32, ctrlData []byte) error {
 
 // WriteCommand sends a command to the camera with retry and ACK tracking.
 func (c *Conn) WriteCommand(ctrlType uint32, ctrlData []byte) error {
-	c.cmdMu.Lock()
-	defer c.cmdMu.Unlock()
+	c.cmdSerMu.Lock()
+	defer c.cmdSerMu.Unlock()
 
 	var repeat atomic.Int32
 	repeat.Store(5)
@@ -229,10 +233,17 @@ func (c *Conn) WriteCommand(ctrlType uint32, ctrlData []byte) error {
 	timeout := time.NewTicker(time.Second)
 	defer timeout.Stop()
 
+	c.ackMu.Lock()
 	c.cmdAck = func() {
 		repeat.Store(0)
 		timeout.Reset(1)
 	}
+	c.ackMu.Unlock()
+	defer func() {
+		c.ackMu.Lock()
+		c.cmdAck = nil
+		c.ackMu.Unlock()
+	}()
 
 	buf := c.session.SendIOCtrl(ctrlType, ctrlData)
 
@@ -340,9 +351,9 @@ func (c *Conn) worker() {
 		case msgError:
 			return
 		case msgCommandAck:
-			c.cmdMu.Lock()
+			c.ackMu.Lock()
 			ack := c.cmdAck
-			c.cmdMu.Unlock()
+			c.ackMu.Unlock()
 			if ack != nil {
 				ack()
 			}

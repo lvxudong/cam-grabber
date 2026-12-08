@@ -151,6 +151,7 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 		s.waitData = s.waitData[:0]
 		s.waitCSeq = seq
 	} else if seq != s.waitCSeq {
+		s.lost.Add(1)
 		return msgMediaLost
 	}
 
@@ -175,7 +176,9 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	select {
 	case s.rawPkt <- packetData:
 	default:
-		// Queue full - drop oldest to keep latest frame
+		// 队列满，丢最旧的一帧保最新的。这一帧已经丢了，
+		// 后面的 P 帧会参考它，必须让上层知道。
+		s.lost.Add(1)
 		select {
 		case <-s.rawPkt:
 		default:
@@ -183,6 +186,7 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 		select {
 		case s.rawPkt <- packetData:
 		default:
+			s.lost.Add(1)
 		}
 	}
 	return msgMediaFrame
@@ -262,6 +266,8 @@ type ReorderBuffer struct {
 	buf  map[uint16][]byte
 	seq  uint16
 	size int
+	// skipped 记录缓冲满时被跳过的包数，上层用来判断丢帧。
+	skipped int64
 }
 
 // NewReorderBuffer creates a new ReorderBuffer with the given max size.
@@ -307,6 +313,7 @@ func (r *ReorderBuffer) Pop() []byte {
 		if r.Available() > 0 {
 			return nil
 		}
+		r.skipped++
 		r.Next() // drop item
 	}
 }

@@ -8,7 +8,10 @@ package main
 // 实测从 Go 子进程调用 arp 会返回空输出。
 
 import (
+	"fmt"
 	"net"
+	"os/exec"
+	"sync"
 	"syscall"
 
 	"golang.org/x/net/route"
@@ -55,6 +58,43 @@ func bytesEqual(a []byte, b net.HardwareAddr) bool {
 		}
 	}
 	return true
+}
+
+// sweep 并发 ping 一遍本机所在子网，触发内核填充 ARP 表。
+// ARP 表只记录最近通信过的主机，摄像头刚换过 IP 时查不到。
+func sweep() {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return
+	}
+	prefix := ""
+	for _, a := range addrs {
+		ipnet, ok := a.(*net.IPNet)
+		if !ok || ipnet.IP.To4() == nil {
+			continue
+		}
+		ip := ipnet.IP.To4()
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+			continue
+		}
+		prefix = fmt.Sprintf("%d.%d.%d.", ip[0], ip[1], ip[2])
+		break
+	}
+	if prefix == "" {
+		return
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 64)
+	for i := 1; i < 255; i++ {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(host string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			exec.Command("/sbin/ping", "-c", "1", "-W", "200", "-t", "1", host).Run()
+		}(fmt.Sprintf("%s%d", prefix, i))
+	}
+	wg.Wait()
 }
 
 func discoverCamera(mac string) string {

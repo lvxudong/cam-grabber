@@ -16,7 +16,20 @@ import (
 	"github.com/lvxudong/haima-grabber/tutk"
 )
 
+// stripStartCode 去掉 Annex-B 起始码（3 或 4 字节）。
+// ReadPacket 返回的载荷已经带起始码，emit 再补一个就会出现双起始码。
+func stripStartCode(b []byte) []byte {
+	if len(b) >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 1 {
+		return b[4:]
+	}
+	if len(b) >= 3 && b[0] == 0 && b[1] == 0 && b[2] == 1 {
+		return b[3:]
+	}
+	return b
+}
+
 func emit(h *hub, f *os.File, frames *int64, nal []byte, isHeader bool) {
+	nal = stripStartCode(nal)
 	pkt := make([]byte, 0, 4+len(nal))
 	pkt = append(pkt, 0, 0, 0, 1)
 	pkt = append(pkt, nal...)
@@ -188,12 +201,25 @@ func startStream(c *tutk.Conn) error {
 		{768, make([]byte, 8)},
 	}
 
-	for _, cmd := range cmds {
-		if err := c.SendCommand(cmd.id, cmd.buf); err != nil {
-			return fmt.Errorf("START %d: %w", cmd.id, err)
+	// 会话刚建立时命令可能发不出去，重试几次
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		lastErr = nil
+		ok := true
+		for _, cmd := range cmds {
+			if err := c.SendCommand(cmd.id, cmd.buf); err != nil {
+				lastErr = err
+				ok = false
+				break
+			}
 		}
+		if ok {
+			return nil
+		}
+		log.Printf("START 重试 %d: %v", attempt+1, lastErr)
+		time.Sleep(300 * time.Millisecond)
 	}
-	return nil
+	return fmt.Errorf("START 序列失败: %w", lastErr)
 }
 
 func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, frames *int64) error {
