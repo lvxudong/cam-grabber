@@ -17,7 +17,7 @@ import (
 
 // frameInfoLen 是每帧末尾 FRAMEINFO 的字节数。
 // 上游 go2rtc 的小米分支按 32 处理，但这款设备的实测结果是 24，
-// 见 https://github.com/lvxudong/haima-grabber/issues/2
+// 见 https://github.com/lvxudong/haima-grabber/issues/1
 const frameInfoLen = 24
 
 // NewSession25 creates a new Session25 (TUTK protocol version >= 25).
@@ -42,8 +42,8 @@ type Session25 struct {
 	seqRecvCmd2 uint16
 
 	lost atomic.Int64
-	// checkedTail 保证帧尾校验只打一次日志。
-	checkedTail bool
+	// badTail 记录帧尾校验失败的次数，非零说明 frameInfoLen 可能不对。
+	badTail atomic.Int64
 }
 
 const cmdHdrSize25 = 28
@@ -199,12 +199,13 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	n := len(s.waitData) - frameInfoLen
 	packetData := [2][]byte{bytes.Clone(s.waitData[n:]), bytes.Clone(s.waitData[:n])}
 
-	// 运行时校验：帧尾第一个字节应该是编码类型。
-	// 如果这里对不上，说明帧尾长度和 frameInfoLen 不一致，
-	// 换一款摄像头时第一个信号就是这个。
-	if !s.checkedTail {
-		s.checkedTail = true
-		if !knownCodec(packetData[0][0]) {
+	// 运行时校验：帧尾第一个字节必须是已知编码类型。
+	// 每帧都查（只多一次查表），对不上就计数，首次打日志。
+	// 帧尾长度写死成常量换设备时会出错，这里是第一个信号。
+	// 音频帧的帧尾长度和视频不同，不能拿视频的 frameInfoLen 去校验。
+	if !audio && !knownCodec(packetData[0][0]) {
+		s.badTail.Add(1)
+		if s.badTail.Load() == 1 {
 			log.Printf("帧尾首字节 0x%02x 不是已知编码类型，frameInfoLen=%d 可能不对",
 				packetData[0][0], frameInfoLen)
 		}
@@ -230,13 +231,10 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 }
 
 // knownCodec 判断帧尾的编码类型字节是否合法。
+// knownCodec 判断帧尾的编码类型字节是否是已知取值。
+// 复用 codec.go 的判定，不在这里另写一份。
 func knownCodec(b byte) bool {
-	switch b {
-	case CodecMPEG4, CodecH263, CodecH264, CodecMJPEG, CodecH265:
-		return true
-	}
-	// 音频
-	return b&0xF0 == 0x80
+	return IsVideoCodec(b) || IsAudioCodec(b)
 }
 
 func (s *Session25) msgAckCounters() []byte {

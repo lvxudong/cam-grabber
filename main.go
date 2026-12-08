@@ -189,8 +189,9 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// startStream 发 START 序列。会话建立后需要一点时间才能接受命令，
-// 所以这里带重试。
+// startStream 发一次 START 序列（255/511/768）。
+// 摄像头对这些命令不回 ACK，所以这里无法确认是否生效，
+// 重发由 run 里「3 秒没收到视频」的逻辑负责。
 func startStream(c *tutk.Conn) error {
 	cmds := []struct {
 		id  uint32
@@ -242,12 +243,30 @@ func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, 
 	}
 	log.Printf("已发送 START")
 
-	// 看门狗：ReadPacket 可能永久阻塞（摄像头断流），
-	// 用独立 goroutine 检测空闲并强制关闭连接来解除阻塞。
 	var lastRead int64
 	var lastLost int64
 	resync := false
 	atomic.StoreInt64(&lastRead, time.Now().UnixNano())
+
+	// START 重发：摄像头对 START 不回 ACK，UDP 发送也几乎不报错，
+	// 所以「发失败」几乎不会发生。真正会失败的是包丢了或者摄像头还没准备好，
+	// 这两种都只能从「有没有收到视频」看出来。3 秒没视频就再发一次。
+	go func() {
+		for i := 0; i < 3; i++ {
+			time.Sleep(3 * time.Second)
+			if time.Since(time.Unix(0, atomic.LoadInt64(&lastRead))) < 3*time.Second {
+				return // 已经在出帧了
+			}
+			log.Printf("3 秒没收到视频，重发 START（第 %d 次）", i+1)
+			if err := startStream(c); err != nil {
+				log.Printf("重发 START 失败: %v", err)
+				return
+			}
+		}
+	}()
+
+	// 看门狗：ReadPacket 可能永久阻塞（摄像头断流），
+	// 用独立 goroutine 检测空闲并强制关闭连接来解除阻塞。
 	stop := make(chan struct{})
 	go func() {
 		t := time.NewTicker(2 * time.Second)
@@ -275,14 +294,9 @@ func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, 
 		if len(payload) < 5 {
 			continue
 		}
-		// FRAMEINFO 第 8 字节是 codec_id 主类型（0x50 是 HEVC），
-		// 第 9 字节是子类型。两个都确认，避免把音频（0x8x）当成视频。
+		// FRAMEINFO 共 24 字节，第 0 字节是编码类型（0x50 = HEVC）。
+		// 这里不看起始码：合法的 3 字节起始码 00 00 01 会被误判。
 		if len(hdr) < 1 || hdr[0] != tutk.CodecH265 {
-			continue
-		}
-		// 不再看起始码：合法的 3 字节起始码 00 00 01 会被误判。
-		// 只要求载荷非空，Annex-B 起始码在解析侧补齐。
-		if len(payload) == 0 {
 			continue
 		}
 		atomic.StoreInt64(&lastRead, time.Now().UnixNano())

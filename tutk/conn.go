@@ -109,7 +109,6 @@ func Dial(host, uid, username, password string) (*Conn, error) {
 	return c, nil
 }
 
-// Conn wraps a TUTK P2P connection over UDP.
 // LostFrames 返回会话层丢弃的媒体帧数。调用方可以用它判断码流是否连续。
 func (c *Conn) LostFrames() int64 {
 	if s, ok := c.session.(*Session25); ok {

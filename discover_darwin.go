@@ -98,10 +98,11 @@ func sweep() {
 }
 
 func discoverCamera(mac string) string {
-	for i := 0; i < 3; i++ {
-		if ip := findIPByMAC(mac); ip != "" {
-			return ip
-		}
+	if ip := findIPByMAC(mac); ip != "" {
+		return ip
 	}
-	return ""
+	// 表里没有就扫一遍本机所在子网把 ARP 表填上再查。
+	// ARP 表只记录最近通信过的主机，摄像头刚换过 IP 时查不到。
+	sweep()
+	return findIPByMAC(mac)
 }
