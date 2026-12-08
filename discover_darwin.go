@@ -1,0 +1,70 @@
+//go:build darwin
+
+package main
+
+// 按 MAC 查 ARP 表得到当前 IPv4 地址。
+//
+// 直接读内核路由表（PF_ROUTE socket），不调外部 arp 命令——
+// 实测从 Go 子进程调用 arp 会返回空输出。
+
+import (
+	"net"
+	"strings"
+	"syscall"
+
+	"golang.org/x/net/route"
+)
+
+func findIPByMAC(mac string) string {
+	want, err := net.ParseMAC(mac)
+	if err != nil {
+		return ""
+	}
+	rib, err := route.FetchRIB(syscall.AF_INET, syscall.NET_RT_FLAGS, syscall.RTF_LLINFO)
+	if err != nil {
+		return ""
+	}
+	msgs, err := route.ParseRIB(syscall.NET_RT_FLAGS, rib)
+	if err != nil {
+		return ""
+	}
+	for _, m := range msgs {
+		msg, ok := m.(*route.RouteMessage)
+		if !ok || len(msg.Addrs) <= syscall.RTAX_GATEWAY {
+			continue
+		}
+		dst, ok1 := msg.Addrs[syscall.RTAX_DST].(*route.Inet4Addr)
+		gw, ok2 := msg.Addrs[syscall.RTAX_GATEWAY].(*route.LinkAddr)
+		if !ok1 || !ok2 {
+			continue
+		}
+		if !bytesEqual(gw.Addr, want) {
+			continue
+		}
+		return net.IPv4(dst.IP[0], dst.IP[1], dst.IP[2], dst.IP[3]).String()
+	}
+	return ""
+}
+
+func bytesEqual(a []byte, b net.HardwareAddr) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func discoverCamera(mac string) string {
+	for i := 0; i < 3; i++ {
+		if ip := findIPByMAC(mac); ip != "" {
+			return ip
+		}
+	}
+	return ""
+}
+
+var _ = strings.TrimSpace

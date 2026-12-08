@@ -1,4 +1,4 @@
-module github.com/xudonlyu/haima-grabber
+module github.com/lvxudong/haima-grabber
 
 go 1.26.0
 
