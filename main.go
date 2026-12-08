@@ -272,7 +272,7 @@ func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, 
 		}
 		// FRAMEINFO 第 8 字节是 codec_id 主类型（0x50 是 HEVC），
 		// 第 9 字节是子类型。两个都确认，避免把音频（0x8x）当成视频。
-		if len(hdr) < 10 || hdr[8] != tutk.CodecH265 || hdr[9] != 0x00 {
+		if len(hdr) < 1 || hdr[0] != tutk.CodecH265 {
 			continue
 		}
 		// 不再看起始码：合法的 3 字节起始码 00 00 01 会被误判。

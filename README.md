@@ -56,9 +56,15 @@ streams:
 
 裸 HEVC 不带时间戳，`-use_wallclock_as_timestamps 1` 让 ffmpeg 按到达时间打戳，否则它按默认 25fps 均分，帧率一波动播放速度就不对。
 
-## 硬件解码
+## 帧尾长度
 
-macOS 的 VideoToolbox 会拒绝部分 HEVC 码流，报 `hardware accelerator failed to decode picture`。用 `-hwaccel none` 软解，2560x1440 约占 27% 单核。
+每帧末尾有 FRAMEINFO。上游 go2rtc 的小米分支按 32 字节处理，但这款设备的实测结果是 **24 字节**。
+
+按 32 切会把每帧最后 8 字节视频数据当成帧尾丢掉。软件解码能容忍被截断的 CABAC 数据（画面右下角几个 CTU 花掉，不报错），VideoToolbox 会直接拒绝整帧并报 `hardware accelerator failed to decode picture`。
+
+`session25.go` 里的 `frameInfoLen` 现在是 24，并带运行时校验：帧尾第一个字节必须是已知的编码类型，对不上会打一条日志。`tutk/frameinfo_test.go` 会检查切割后视频数据一个字节都不少。
+
+换别的型号时如果发现画面异常，先看那条日志。
 
 ## 已知限制
 
