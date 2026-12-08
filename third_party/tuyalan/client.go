@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"regexp"
 	"strconv"
@@ -443,8 +444,41 @@ func sendPaced(ctx context.Context, msgs [][]byte, gap time.Duration, send func(
 //
 // The idle deadline is client-wide: a conversation that stays quiet is fine
 // while another delivers, and the stream is dead only when all of them are.
+// maxMediaMessage 是单条媒体消息的上限。
+//
+// kcp-go 的 Read 在消息比缓冲区大时会分两次返回：先给缓冲区的容量，剩下的
+// 下次再给。这两段各自都不是 16 的整数倍，AES-CBC 解密都会失败，然后被
+// 静默跳过——整条消息就这么消失了。
+//
+// KCP 单条消息最多 255 个分片，mss 是 1376，理论上限约 350KB。给 1MB 留余量。
+const maxMediaMessage = 1 << 20
+
 func (c *Client) consume(ctx context.Context, r mediaReader, aesKey []byte) error {
-	buf := make([]byte, 65535)
+	buf := make([]byte, maxMediaMessage)
+
+	// 读满缓冲区说明消息被截断了；解密失败和格式不符以前都静默跳过，
+	// 出了问题完全看不出来。这里计数并定期打印。
+	var truncated, openErr, badLayout int64
+	statsStop := make(chan struct{})
+	defer close(statsStop)
+	go func() {
+		t := time.NewTicker(10 * time.Second)
+		defer t.Stop()
+		lastT, lastO, lastL := int64(0), int64(0), int64(0)
+		for {
+			select {
+			case <-statsStop:
+				return
+			case <-t.C:
+				tn, on, ln := atomic.LoadInt64(&truncated), atomic.LoadInt64(&openErr), atomic.LoadInt64(&badLayout)
+				if tn != lastT || on != lastO || ln != lastL {
+					log.Printf("媒体消息统计: 读满缓冲 %d 次, 解密失败 %d 次, 格式不符 %d 次", tn, on, ln)
+					lastT, lastO, lastL = tn, on, ln
+				}
+			}
+		}
+	}()
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -462,12 +496,17 @@ func (c *Client) consume(ctx context.Context, r mediaReader, aesKey []byte) erro
 		if err != nil {
 			return c.fail(ctx, fmt.Errorf("lan: media read: %w", err))
 		}
+		if n == len(buf) {
+			atomic.AddInt64(&truncated, 1)
+		}
 		msg, err := open(aesKey, buf[:n])
 		if err != nil {
+			atomic.AddInt64(&openErr, 1)
 			continue
 		}
 		cmd, ts, _, payload, ok := mediaPayload(msg)
 		if !ok {
+			atomic.AddInt64(&badLayout, 1)
 			continue
 		}
 		c.markMedia()
