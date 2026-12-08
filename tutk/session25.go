@@ -278,6 +278,12 @@ func (r *ReorderBuffer) Available() int {
 
 // Push adds a new item to the buffer.
 func (r *ReorderBuffer) Push(seq uint16, data []byte) {
+	if int16(seq-r.seq) <= 0 {
+		return
+	}
+	if _, ok := r.buf[seq]; ok {
+		return
+	}
 	r.buf[seq] = bytes.Clone(data)
 }
 

@@ -34,6 +34,14 @@ go build -o haima-grabber .
 
 输出是 TCP 5090 上的裸 HEVC Annex-B 流。
 
+凭据也可以从环境变量读取，避免出现在 `ps` 输出和 shell 历史里：
+
+```bash
+export HAIMA_UID=<tutk-uid>
+export HAIMA_PASS=<tutk-password>
+./haima-grabber --mac 90:DE:80:0B:BB:78
+```
+
 ### IP 自动发现
 
 `--mac` 会读系统 ARP 表找当前 IP，找不到时用 `--host`。

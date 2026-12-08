@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/xudonlyu/haima-grabber/slogx"
+	"github.com/lvxudong/haima-grabber/slogx"
 )
 
 // tutkLogger matches the log vocabulary used during issue #167 field testing
@@ -147,12 +147,14 @@ func (c *Conn) Read(buf []byte) (n int, err error) {
 			return 0, err
 		}
 
-		if string(c.addr.IP) != string(addr.IP) || n < 16 {
-			continue // skip messages from another IP
-		}
-
-		if c.addr.Port != addr.Port {
+		c.mu.Lock()
+		sameIP := c.addr.IP.Equal(addr.IP)
+		if sameIP && c.addr.Port != addr.Port {
 			c.addr.Port = addr.Port
+		}
+		c.mu.Unlock()
+		if !sameIP || n < 16 {
+			continue // skip messages from another IP
 		}
 
 		ReverseTransCodePartial(buf, buf[:n])
@@ -168,12 +170,18 @@ func (c *Conn) Read(buf []byte) (n int, err error) {
 // Write overrides net.Conn.Write. It applies TransCodePartial on the payload
 // and sends to the remote address.
 func (c *Conn) Write(b []byte) (n int, err error) {
-	return c.UDPConn.WriteToUDP(TransCodePartial(nil, b), c.addr)
+	c.mu.Lock()
+	addr := *c.addr
+	c.mu.Unlock()
+	return c.UDPConn.WriteToUDP(TransCodePartial(nil, b), &addr)
 }
 
 // RemoteAddr overrides net.Conn.RemoteAddr.
 func (c *Conn) RemoteAddr() net.Addr {
-	return c.addr
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	addr := *c.addr
+	return &addr
 }
 
 // Protocol returns the transport protocol string.

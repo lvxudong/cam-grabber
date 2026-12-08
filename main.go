@@ -44,6 +44,9 @@ func main() {
 	port := flag.Int("port", 5090, "TCP 输出端口")
 	outFile := flag.String("out", "", "可选：同时写文件")
 	flag.Parse()
+	envStr(uid, "HAIMA_UID")
+	envStr(pass, "HAIMA_PASS")
+
 	if *uid == "" || *pass == "" {
 		log.Fatalf("必须提供 --uid / --pass")
 	}
@@ -130,6 +133,15 @@ func main() {
 			return
 		}
 		backoff = nextBackoff(backoff)
+	}
+}
+
+// envStr 在 flag 没给值时用环境变量补上。
+func envStr(v *string, key string) {
+	if *v == "" {
+		if e := os.Getenv(key); e != "" {
+			*v = e
+		}
 	}
 }
 
