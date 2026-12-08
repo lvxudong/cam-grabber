@@ -29,7 +29,8 @@ go build -o haima-grabber .
   --mac  90:DE:80:0B:BB:78 \
   --uid  <tutk-uid> \
   --pass <tutk-password> \
-  --port 5090
+  --port   5090 \
+  --listen 127.0.0.1
 ```
 
 输出是 TCP 5090 上的裸 HEVC Annex-B 流。
@@ -50,8 +51,10 @@ export HAIMA_PASS=<tutk-password>
 
 ```yaml
 streams:
-  haima: "exec:ffmpeg -f hevc -i tcp://127.0.0.1:5090 -c:v h264_videotoolbox -b:v 5M -f mpegts -"
+  haima: "exec:ffmpeg -f hevc -use_wallclock_as_timestamps 1 -i tcp://127.0.0.1:5090 -c:v h264_videotoolbox -b:v 5M -f mpegts -"
 ```
+
+裸 HEVC 不带时间戳，`-use_wallclock_as_timestamps 1` 让 ffmpeg 按到达时间打戳，否则它按默认 25fps 均分，帧率一波动播放速度就不对。
 
 ## 硬件解码
 
@@ -64,6 +67,10 @@ macOS 的 VideoToolbox 会拒绝部分 HEVC 码流，报 `hardware accelerator f
 IP 自动发现依赖 ARP 表，只在本机近期和摄像头通信过时才有效。查不到时回退到 `--host`。
 
 环境变量 `TUTK_KEEPALIVE=off` 可以关闭 TUTK 心跳。
+
+## 安全
+
+默认只监听 127.0.0.1。局域网其它设备也要取流时用 `--listen 0.0.0.0` 显式开放，程序本身没有鉴权。
 
 ## 依赖
 

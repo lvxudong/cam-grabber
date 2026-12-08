@@ -9,7 +9,6 @@ package main
 
 import (
 	"net"
-	"strings"
 	"syscall"
 
 	"golang.org/x/net/route"
@@ -66,5 +65,3 @@ func discoverCamera(mac string) string {
 	}
 	return ""
 }
-
-var _ = strings.TrimSpace

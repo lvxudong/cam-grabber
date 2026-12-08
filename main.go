@@ -16,22 +16,33 @@ import (
 	"github.com/lvxudong/haima-grabber/tutk"
 )
 
-func emit(h *hub, f *os.File, frames *int64, nal []byte, first byte, isKey bool) {
+func emit(h *hub, f *os.File, frames *int64, nal []byte, isHeader bool) {
 	pkt := make([]byte, 0, 4+len(nal))
 	pkt = append(pkt, 0, 0, 0, 1)
 	pkt = append(pkt, nal...)
 
-	h.send(pkt)
 	if f != nil {
-		f.Write(pkt)
+		if _, err := f.Write(pkt); err != nil {
+			log.Printf("写文件失败: %v", err)
+		}
 	}
 	atomic.AddInt64(frames, 1)
+	h.publish(pkt, isHeader)
+}
 
-	if isKey {
-		h.resetHist(pkt)
-	} else {
-		h.appendHist(pkt)
+// nalTypeOf 从 Annex-B 载荷里取 NAL 类型，兼容 3 字节和 4 字节起始码。
+func nalTypeOf(b []byte) byte {
+	i := 0
+	for i+2 < len(b) && b[i] == 0 {
+		i++
 	}
+	if i < 2 || i >= len(b) || b[i] != 1 {
+		return 0
+	}
+	if i+1 >= len(b) {
+		return 0
+	}
+	return (b[i+1] >> 1) & 0x3F
 }
 
 func main() {
@@ -58,7 +69,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("监听失败: %v", err)
 	}
-	log.Printf("TCP 输出: 0.0.0.0:%d", *port)
+	log.Printf("TCP 输出: %s", l.Addr())
 
 	h := newHub()
 	go func() {
@@ -76,7 +87,10 @@ func main() {
 
 	var f *os.File
 	if *outFile != "" {
-		f, _ = os.Create(*outFile)
+		f, err = os.Create(*outFile)
+		if err != nil {
+			log.Fatalf("打开输出文件失败: %v", err)
+		}
 	}
 
 	var frames int64
@@ -162,6 +176,26 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// startStream 发 START 序列。会话建立后需要一点时间才能接受命令，
+// 所以这里带重试。
+func startStream(c *tutk.Conn) error {
+	cmds := []struct {
+		id  uint32
+		buf []byte
+	}{
+		{255, make([]byte, 2)},
+		{511, make([]byte, 8)},
+		{768, make([]byte, 8)},
+	}
+
+	for _, cmd := range cmds {
+		if err := c.SendCommand(cmd.id, cmd.buf); err != nil {
+			return fmt.Errorf("START %d: %w", cmd.id, err)
+		}
+	}
+	return nil
+}
+
 func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, frames *int64) error {
 	c, err := tutk.Dial(host, uid, user, pass)
 	if err != nil {
@@ -170,20 +204,18 @@ func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, 
 	defer c.Close()
 	log.Printf("已连接 %s %s", c.Protocol(), c.Version())
 
-	if err := c.WriteCommand(255, make([]byte, 2)); err != nil {
-		return fmt.Errorf("START 255: %w", err)
-	}
-	if err := c.WriteCommand(511, make([]byte, 8)); err != nil {
-		return fmt.Errorf("START 511: %w", err)
-	}
-	if err := c.WriteCommand(768, make([]byte, 8)); err != nil {
-		return fmt.Errorf("START 768: %w", err)
+	// Dial 返回时会话可能还没登录完，第一次发 START 会失败，
+	// 所以重试几次而不是直接放弃。
+	if err := startStream(c); err != nil {
+		return err
 	}
 	log.Printf("已发送 START")
 
 	// 看门狗：ReadPacket 可能永久阻塞（摄像头断流），
 	// 用独立 goroutine 检测空闲并强制关闭连接来解除阻塞。
 	var lastRead int64
+	var lastLost int64
+	resync := false
 	atomic.StoreInt64(&lastRead, time.Now().UnixNano())
 	stop := make(chan struct{})
 	go func() {
@@ -212,32 +244,36 @@ func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, 
 		if len(payload) < 5 {
 			continue
 		}
-		// FRAMEINFO 第 8 字节是 codec_id：0x50 是 HEVC 视频，0x8x 是音频。
-		// 用这个判断比看起始码可靠——音频帧不带起始码，靠起始码过滤会误伤。
-		if len(hdr) < 9 || hdr[8] != 0x50 {
+		// FRAMEINFO 第 8 字节是 codec_id 主类型（0x50 是 HEVC），
+		// 第 9 字节是子类型。两个都确认，避免把音频（0x8x）当成视频。
+		if len(hdr) < 10 || hdr[8] != tutk.CodecH265 || hdr[9] != 0x00 {
 			continue
 		}
-		if payload[0] != 0 || payload[1] != 0 || payload[2] != 0 || payload[3] != 1 {
+		// 不再看起始码：合法的 3 字节起始码 00 00 01 会被误判。
+		// 只要求载荷非空，Annex-B 起始码在解析侧补齐。
+		if len(payload) == 0 {
 			continue
 		}
 		atomic.StoreInt64(&lastRead, time.Now().UnixNano())
 
-		if f != nil {
-			f.Write(payload)
+		// 会话层丢过帧：后面的 P 帧会参考丢失的帧，继续发只会花屏。
+		// 丢弃直到下一个参数集，从新的 GOP 干净开始。
+		if lost := c.LostFrames(); lost != lastLost {
+			if !resync {
+				log.Printf("会话丢帧 %d 次，等待下一个参数集", lost-lastLost)
+				resync = true
+			}
+			lastLost = lost
 		}
-		h.send(payload)
-		atomic.AddInt64(frames, 1)
 
-		// 按 LESSONS.md 的做法：
-		// 关键帧 → 重置缓冲，从它开始；普通帧 → 连续追加。
-		// 新客户端拿到的是「从关键帧到当前」的完整连续序列，POC 才不会断。
-		nalType := (payload[4] >> 1) & 0x3F
-		// 从 VPS 开始重置：这样历史缓冲总是「参数集 + IDR + 后续帧」，
-		// 新客户端拿到的就是完整可解的一段（缺参数集会导致 PPS out of range）。
-		if nalType == 32 {
-			h.resetHist(payload)
-		} else {
-			h.appendHist(payload)
+		isHeader := nalTypeOf(payload) == 32
+		if resync && !isHeader {
+			continue
 		}
+		if isHeader {
+			resync = false
+		}
+
+		emit(h, f, frames, payload, isHeader)
 	}
 }

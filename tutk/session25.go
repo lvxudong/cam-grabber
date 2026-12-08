@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,7 +18,7 @@ import (
 func NewSession25(conn net.Conn, sid []byte) *Session25 {
 	return &Session25{
 		Session16: NewSession16(conn, sid),
-		rb:        NewReorderBuffer(5),
+		rb:        NewReorderBuffer(64),
 	}
 }
 
@@ -33,6 +34,8 @@ type Session25 struct {
 	seqRecvPkt0 uint16
 	seqRecvPkt1 uint16
 	seqRecvCmd2 uint16
+
+	lost atomic.Int64
 }
 
 const cmdHdrSize25 = 28
@@ -97,7 +100,7 @@ func (s *Session25) SessionRead(chID byte, cmd []byte) (res int) {
 			return msgClientStartAck2
 		case 0x70:
 			select {
-			case s.rawCmd <- cmd[28:]:
+			case s.rawCmd <- append([]byte{}, cmd[28:]...):
 			default:
 			}
 			return msgCommand
@@ -161,6 +164,11 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	s.seqRecvPkt1 = seq
 	_ = s.SessionWrite(0, s.msgAckCounters())
 
+	if len(s.waitData) < 32 {
+		s.waitData = s.waitData[:0]
+		s.lost.Add(1)
+		return msgMediaLost
+	}
 	n := len(s.waitData) - 32
 	packetData := [2][]byte{bytes.Clone(s.waitData[n:]), bytes.Clone(s.waitData[:n])}
 

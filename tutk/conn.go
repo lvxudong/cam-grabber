@@ -110,6 +110,14 @@ func Dial(host, uid, username, password string) (*Conn, error) {
 }
 
 // Conn wraps a TUTK P2P connection over UDP.
+// LostFrames 返回会话层丢弃的媒体帧数。调用方可以用它判断码流是否连续。
+func (c *Conn) LostFrames() int64 {
+	if s, ok := c.session.(*Session25); ok {
+		return s.lost.Load()
+	}
+	return 0
+}
+
 type Conn struct {
 	*net.UDPConn
 	addr    *net.UDPAddr
@@ -200,6 +208,14 @@ func (c *Conn) Version() string {
 // ReadCommand reads a command from the camera (blocking).
 func (c *Conn) ReadCommand() (ctrlType uint32, ctrlData []byte, err error) {
 	return c.session.RecvIOCtrl()
+}
+
+// SendCommand 只发一次命令，不等 ACK。
+// START 序列用的就是它：摄像头收到命令后会开始推流，但不回 ACK，
+// 用 WriteCommand 会白等 5 秒然后报错。
+func (c *Conn) SendCommand(ctrlType uint32, ctrlData []byte) error {
+	buf := c.session.SendIOCtrl(ctrlType, ctrlData)
+	return c.session.SessionWrite(0, buf)
 }
 
 // WriteCommand sends a command to the camera with retry and ACK tracking.
@@ -324,8 +340,11 @@ func (c *Conn) worker() {
 		case msgError:
 			return
 		case msgCommandAck:
-			if c.cmdAck != nil {
-				c.cmdAck()
+			c.cmdMu.Lock()
+			ack := c.cmdAck
+			c.cmdMu.Unlock()
+			if ack != nil {
+				ack()
 			}
 		}
 	}
