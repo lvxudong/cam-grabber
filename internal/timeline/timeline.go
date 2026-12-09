@@ -60,8 +60,11 @@ func (c *Clock) Map(devTS uint32, now time.Time) time.Duration {
 	}
 
 	out := c.outBase + time.Duration(dev-c.devBase)*time.Millisecond
-	if out < c.lastOut {
-		out = c.lastOut // 输出严格单调不减
+	// 输出必须严格递增：设备时间戳是毫秒精度，20fps 下一帧 50ms 没问题，
+	// 但摄像头偶尔会连发两帧，毫秒截断后两帧拿到同一个时间戳，
+	// 下游 muxer 会报 "non monotonically increasing dts"。
+	if out <= c.lastOut {
+		out = c.lastOut + time.Millisecond
 	}
 	c.lastOut = out
 	c.lastWall = now

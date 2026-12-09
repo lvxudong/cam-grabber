@@ -126,3 +126,13 @@ func TestRTP(t *testing.T) {
 		t.Fatalf("回绕结果应为 4499，得到 %d", got)
 	}
 }
+
+// 设备时间戳相同的两帧，输出也不能相同（否则下游 muxer 报 dts 重复）。
+func TestSameDevTSStrictlyIncreasing(t *testing.T) {
+	c := &Clock{}
+	a := c.Map(1000, t0)
+	b := c.Map(1000, t0.Add(50*time.Millisecond))
+	if b <= a {
+		t.Fatalf("相同设备时间戳也要求输出递增：%v -> %v", a, b)
+	}
+}
