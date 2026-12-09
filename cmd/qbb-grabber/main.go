@@ -113,6 +113,7 @@ func main() {
 
 	cfg := tuyacam.Config{
 		Locator: loc,
+		Version: versionOf,
 		Client: lan.ClientConfig{
 			DeviceID: *devID,
 			LocalKey: localKey,
@@ -126,7 +127,6 @@ func main() {
 		},
 		Logf: log.Printf,
 	}
-	_ = versionOf
 	err := tuyacam.Run(ctx, cfg, sink, stats)
 	wg.Wait()
 	if err != nil && !errors.Is(err, context.Canceled) {

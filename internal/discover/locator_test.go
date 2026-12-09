@@ -239,3 +239,14 @@ var targetConnRefused = func() error { return &connRefusedKey{} }
 type connRefusedKey struct{}
 
 func (c *connRefusedKey) Error() string { return "ECONNREFUSED" }
+
+// macOS 上向同网段没人用的 IP 发起 TCP 连接会返回 EHOSTDOWN，
+// 必须算作「连不上」，否则摄像头换 IP 后永远不触发发现。
+func TestIsUnreachableHostDown(t *testing.T) {
+	if !isUnreachable(&net.OpError{Op: "dial", Err: syscall.EHOSTDOWN}) {
+		t.Fatal("EHOSTDOWN 应当算连不上")
+	}
+	if !isUnreachable(fmt.Errorf("lan: setup: %w", syscall.EHOSTDOWN)) {
+		t.Fatal("包装过的 EHOSTDOWN 也要认")
+	}
+}

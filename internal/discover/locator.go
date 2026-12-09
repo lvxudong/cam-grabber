@@ -137,7 +137,11 @@ func isUnreachable(err error) bool {
 	if errors.As(err, &ne) && ne.Timeout() {
 		return true
 	}
+	// macOS 上向同一网段里一个没人用的 IP 发起 TCP 连接，ARP 解析失败后
+	// 通常返回 EHOSTDOWN，而不是超时或 EHOSTUNREACH。漏了它的话，摄像头
+	// 换了 IP 时会被当成认证错误，永远不触发发现。
 	return errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EHOSTDOWN) ||
 		errors.Is(err, syscall.EHOSTUNREACH) ||
 		errors.Is(err, syscall.ENETUNREACH) ||
 		errors.Is(err, context.DeadlineExceeded)
