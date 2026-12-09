@@ -40,3 +40,12 @@ streams:
 
   # H.264 720p。缩放在 GPU 上做，实测 16~18% → 3.5%
   haima-sub: "exec:/opt/homebrew/bin/ffmpeg -nostdin -loglevel error -probesize 500000 -analyzeduration 500000 -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld -rtsp_transport tcp -i rtsp://127.0.0.1:18554/haima-src -vf scale_vt=w=1280:h=720 -c:v h264_videotoolbox -profile:v high -b:v 1M -maxrate 1500k -bufsize 2M -g 40 -realtime 1 -prio_speed 1 -c:a aac -b:a 48k -ar 16000 -ac 1 -fflags +genpts -f mpegts -"
+
+  # qbb（亲宝宝 / 涂鸦）：新版 qbb-grabber 推 HEVC + L16/16000 到这里。
+  #
+  # -g 25：实测这个摄像头是 12.5 fps（fps 字段写 20，但设备时间戳间隔
+  #        中位 80ms），25 帧 = 2 秒一个关键帧。
+  # scale_vt 到 1080p：HomeKit 最高只支持 1080p，4K 转 H.264 没必要。
+  qbb-src:
+  qbb: "exec:/opt/homebrew/bin/ffmpeg -nostdin -loglevel error -probesize 500000 -analyzeduration 500000 -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld -rtsp_transport tcp -i rtsp://127.0.0.1:18554/qbb-src -vf scale_vt=w=1920:h=1080 -c:v h264_videotoolbox -profile:v high -b:v 6M -maxrate 8M -bufsize 4M -g 25 -realtime 1 -prio_speed 1 -c:a aac -b:a 64k -ar 16000 -ac 1 -fflags +genpts -f mpegts -"
+  qbb-sub: "exec:/opt/homebrew/bin/ffmpeg -nostdin -loglevel error -probesize 500000 -analyzeduration 500000 -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld -rtsp_transport tcp -i rtsp://127.0.0.1:18554/qbb-src -vf scale_vt=w=1280:h=720 -c:v h264_videotoolbox -profile:v high -b:v 1M -maxrate 1500k -bufsize 2M -g 25 -realtime 1 -prio_speed 1 -c:a aac -b:a 48k -ar 16000 -ac 1 -fflags +genpts -f mpegts -"

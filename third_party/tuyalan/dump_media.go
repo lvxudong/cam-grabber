@@ -71,8 +71,8 @@ func describeVideo(v *VideoFrame) string {
 			inner = fmt.Sprintf("%d", v.NAL[2]&0x3f)
 		}
 	}
-	return fmt.Sprintf("V sub=%s long=%d ts=%d w=%d h=%d fps=%d pt=%s fu=%s inner=%s len=%d",
-		lastSubRaw, b2i(v.LongForm), v.Timestamp, v.Width, v.Height, v.FPS, typ, fu, inner, len(v.NAL))
+	return fmt.Sprintf("V hdr=%s sub=%s long=%d ts=%d w=%d h=%d fps=%d pt=%s fu=%s inner=%s len=%d",
+		lastMsgHdr, lastSubRaw, b2i(v.LongForm), v.Timestamp, v.Width, v.Height, v.FPS, typ, fu, inner, len(v.NAL))
 }
 
 // dumpAudio 输出一行音频消息。

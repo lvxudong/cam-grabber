@@ -179,28 +179,41 @@ func sampleRate(index uint16) int {
 // lastSubRaw 保存最近一次解析出的子头原始字节，只给调试输出用。
 var lastSubRaw string
 
+// lastMsgHdr 保存最近一次解析的媒体头前 32 字节，只给调试输出用。
+var lastMsgHdr string
+
 func mediaPayload(msg []byte) (cmd uint32, ts uint64, long bool, payload []byte, ok bool) {
 	if len(msg) < mediaHeaderLen+shortSubHeaderLen {
 		return 0, 0, false, nil, false
 	}
 	cmd = binary.LittleEndian.Uint32(msg[:4])
+	n := mediaHeaderLen
+	if len(msg) < n {
+		n = len(msg)
+	}
+	lastMsgHdr = hex.EncodeToString(msg[:n])
 	sub := msg[mediaHeaderLen:]
 
 	if len(sub) >= subHeaderLen {
 		length := int(binary.LittleEndian.Uint32(sub[:4]))
 		if length >= subHeaderOverhead && length-subHeaderOverhead == len(sub)-subHeaderLen {
 			lastSubRaw = hex.EncodeToString(sub[:subHeaderLen])
-			return cmd, binary.LittleEndian.Uint64(sub[4:12]), true, sub[subHeaderLen:], true
+			// [0:4] 长度(LE)  [4:8] 流id+序号(LE)  [8:12] 毫秒(BE)  [12:16] 固定 0x0a
+			//
+			// 毫秒字段是大端。之前把 [4:12] 当成一个 LE64 读，等于把小端的
+			// 流id/序号和大端的毫秒混着解释，得到的是乱值。
+			return cmd, uint64(binary.BigEndian.Uint32(sub[8:12])), true, sub[subHeaderLen:], true
 		}
 	}
 
-	// Short form: a 4-byte clock and the flags, then the payload.
+	// Short form: [0:4] 毫秒(BE)  [4:8] 固定 0x0a，然后是载荷。
+	// 毫秒字段同样是大端。
 	lastSubRaw = hex.EncodeToString(sub[:shortSubHeaderLen])
 	payload = sub[shortSubHeaderLen:]
 	if len(payload) == 0 {
 		return 0, 0, false, nil, false
 	}
-	return cmd, uint64(binary.LittleEndian.Uint32(sub[:4])), false, payload, true
+	return cmd, uint64(binary.BigEndian.Uint32(sub[:4])), false, payload, true
 }
 
 // parseVideo turns a decrypted video message into a frame.
