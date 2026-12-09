@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lvxudong/cam-grabber/internal/camera"
+	"github.com/lvxudong/cam-grabber/internal/discover"
 	"github.com/lvxudong/cam-grabber/internal/media"
 	"github.com/lvxudong/cam-grabber/internal/publish"
 	"github.com/lvxudong/cam-grabber/internal/record"
@@ -21,17 +23,22 @@ import (
 )
 
 func main() {
-	host := flag.String("host", "", "摄像头 IP（必填；请在路由器上做 DHCP 地址保留）")
+	host := flag.String("host", "", "摄像头 IP；留空则自动发现")
 	user := flag.String("user", "admin", "TUTK 账号")
 	pub := flag.String("publish", "rtsp://127.0.0.1:8554/haima?timeout=120", "推流地址")
 	audio := flag.Bool("audio", true, "推送音频轨（PCMA/16000）")
 	rec := flag.String("record-frames", "", "同时把帧录到文件（排障用）")
 	statsEvery := flag.Duration("stats-interval", 60*time.Second, "统计打印间隔；排查时可临时调成 10s")
+	discoverOn := flag.Bool("discover", true, "连不上时在局域网里按 UID 自动发现摄像头 IP")
+	discoverTimeout := flag.Duration("discover-timeout", 5*time.Second, "单次发现的超时")
 	flag.Parse()
 
 	uid, pass := os.Getenv("HAIMA_UID"), os.Getenv("HAIMA_PASS")
-	if *host == "" || uid == "" || pass == "" {
-		log.Fatal("需要 --host，以及环境变量 HAIMA_UID / HAIMA_PASS")
+	if uid == "" || pass == "" {
+		log.Fatal("需要环境变量 HAIMA_UID / HAIMA_PASS")
+	}
+	if *host == "" && !*discoverOn {
+		log.Fatal("--host 为空时必须开着 --discover")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -58,12 +65,33 @@ func main() {
 	stats := &camera.Stats{}
 	go logStats(ctx, stats, r, *statsEvery)
 
+	loc := &discover.Locator{
+		Discover: func(ctx context.Context) (net.IP, error) {
+			return discover.TUTK(ctx, uid,
+				discover.WithPort(discover.BroadcastTargets(), discover.TUTKPort))
+		},
+		Timeout:  *discoverTimeout,
+		Disabled: !*discoverOn,
+		Logf:     log.Printf,
+	}
+	if *host != "" {
+		loc.Static = net.ParseIP(*host)
+	}
+	if addrs := discover.BroadcastTargets(); len(addrs) > 0 {
+		log.Printf("自动发现：%v → UDP %d", addrs, discover.TUTKPort)
+	}
+
 	dial := func(ctx context.Context) (camera.Conn, error) {
-		c, err := tutk.Dial(*host, uid, *user, pass)
+		ip, err := loc.Locate(ctx)
 		if err != nil {
 			return nil, err
 		}
-		log.Printf("已连接 %s %s", c.Protocol(), c.Version())
+		c, dialErr := tutk.Dial(ip.String(), uid, *user, pass)
+		loc.Report(ip, dialErr)
+		if dialErr != nil {
+			return nil, dialErr
+		}
+		log.Printf("已连接 %s %s %s", ip, c.Protocol(), c.Version())
 		return c, nil
 	}
 	err := camera.Run(ctx, dial, sink, camera.Options{}, stats)

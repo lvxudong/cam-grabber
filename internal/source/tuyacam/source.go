@@ -10,6 +10,7 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 
+	"github.com/lvxudong/cam-grabber/internal/discover"
 	"github.com/lvxudong/cam-grabber/internal/media"
 	"github.com/lvxudong/cam-grabber/internal/source"
 	"github.com/lvxudong/cam-grabber/third_party/tuyalan"
@@ -27,6 +28,9 @@ type Config struct {
 
 	// HealthyAfter 是会话跑满多久才重置退避。
 	HealthyAfter time.Duration
+
+	// Locator 为 nil 时直接用 Client.IP（测试和过渡用）。
+	Locator *discover.Locator
 
 	// NewBackOff 便于测试替换。
 	NewBackOff func() backoff.BackOff
@@ -104,7 +108,7 @@ func Run(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats) err
 	}
 }
 
-func session(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats) error {
+func session(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats) (sessionErr error) {
 	asm := NewAssembler(st)
 	var mu sync.Mutex // OnVideo 会被多个 consume 协程并发调用
 
@@ -127,6 +131,16 @@ func session(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats)
 	var audioWarned atomic.Bool
 
 	cc := cfg.Client
+	if cfg.Locator != nil {
+		ip, err := cfg.Locator.Locate(ctx)
+		if err != nil {
+			return err
+		}
+		cc.IP = ip.String()
+		// 成功与否都要上报：成功记下这个 IP，超时则下次触发发现，
+		// 认证失败保持不动
+		defer func() { cfg.Locator.Report(ip, sessionErr) }()
+	}
 	cc.OnVideo = func(v *lan.VideoFrame) {
 		mu.Lock()
 		au := asm.Push(v.NAL, v.Timestamp)
@@ -206,6 +220,7 @@ func session(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats)
 	case <-ctx.Done():
 		err = ctx.Err()
 	}
+	sessionErr = err
 
 	// 最后一个不完整的帧丢掉：下一个会话会重新开始时间轴。
 	// 丢弃计数是实时累加到 st 的，这里不用汇总。
