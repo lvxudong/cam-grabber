@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -66,6 +67,9 @@ type Session16 struct {
 
 	seqSendCh0 uint16
 	seqSendCh1 uint16
+
+	// writeMu 保护 seqSendCh0/1 的递增和写出的原子性。
+	writeMu sync.Mutex
 
 	seqSendCmd1 uint16
 	seqSendAud  uint16
@@ -353,6 +357,10 @@ func (s *Session16) msgAck0008(msg28 []byte) []byte {
 }
 
 func (s *Session16) SessionWrite(chID byte, buf []byte) error {
+	// 所有发送路径（START 重发、ACK 计数包、心跳）最后都走到这里，
+	// 共用 seqSendCh0/1。必须在同一把锁里递增再写出去，否则序号会重复，
+	// 或者序号顺序和实际发包顺序对不上。
+	s.writeMu.Lock()
 	switch chID {
 	case 0:
 		binary.LittleEndian.PutUint16(buf[6:], s.seqSendCh0)
@@ -363,5 +371,6 @@ func (s *Session16) SessionWrite(chID byte, buf []byte) error {
 		buf[14] = 1 // channel
 	}
 	_, err := s.conn.Write(buf)
+	s.writeMu.Unlock()
 	return err
 }

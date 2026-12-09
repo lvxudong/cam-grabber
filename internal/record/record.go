@@ -115,6 +115,11 @@ func (r *Reader) Next() (media.Frame, time.Time, error) {
 	}
 	fr.Data = make([]byte, n)
 	if _, err := io.ReadFull(r.r, fr.Data); err != nil {
+		// 头部读全了但载荷不够，说明文件写到一半断了（或者被截断）。
+		// 这种情况要报 ErrUnexpectedEOF，不能和「正常读完」混为一谈。
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
 		return media.Frame{}, time.Time{}, err
 	}
 	return fr, wall, nil

@@ -36,19 +36,19 @@ func mediaDumpInit() {
 //	pkt 是 RTP 载荷。类型 48 是 AP 聚合包，49 是 FU 分片，50 是 PACI。
 //
 //	到达时间用微秒，方便和帧尾里的设备时间戳对时间轴。
-func dumpVideo(v *VideoFrame) {
+func dumpVideo(v *VideoFrame, msg []byte) {
 	mediaDumpInit()
 	if mediaDumpW == nil {
 		return
 	}
-	line := describeVideo(v)
+	line := describeVideo(v, msg)
 
 	mediaDumpMu.Lock()
 	fmt.Fprintf(mediaDumpW, "%d %s\n", time.Now().UnixMicro(), line)
 	mediaDumpMu.Unlock()
 }
 
-func describeVideo(v *VideoFrame) string {
+func describeVideo(v *VideoFrame, msg []byte) string {
 	var typ, fu, inner string
 	typ, fu, inner = "-", "-", "-"
 	if len(v.NAL) > 0 {
@@ -72,11 +72,11 @@ func describeVideo(v *VideoFrame) string {
 		}
 	}
 	return fmt.Sprintf("V hdr=%s sub=%s long=%d ts=%d w=%d h=%d fps=%d pt=%s fu=%s inner=%s len=%d",
-		lastMsgHdr, lastSubRaw, b2i(v.LongForm), v.Timestamp, v.Width, v.Height, v.FPS, typ, fu, inner, len(v.NAL))
+		hexPrefix(msg, mediaHeaderLen), subHex(msg), b2i(v.LongForm), v.Timestamp, v.Width, v.Height, v.FPS, typ, fu, inner, len(v.NAL))
 }
 
 // dumpAudio 输出一行音频消息。
-func dumpAudio(a *AudioFrame) {
+func dumpAudio(a *AudioFrame, msg []byte) {
 	mediaDumpInit()
 	if mediaDumpW == nil {
 		return
@@ -86,7 +86,7 @@ func dumpAudio(a *AudioFrame) {
 		head = head[:8]
 	}
 	line := fmt.Sprintf("A sub=%s long=%d ts=%d codec=%d rate=%d ch=%d len=%d head=%s",
-		lastSubRaw, b2i(a.LongForm), a.Timestamp, a.Codec, a.SampleRate, a.Channels,
+		subHex(msg), b2i(a.LongForm), a.Timestamp, a.Codec, a.SampleRate, a.Channels,
 		len(a.Samples), hex.EncodeToString(head))
 
 	mediaDumpMu.Lock()
@@ -99,4 +99,21 @@ func b2i(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// hexPrefix 取前 n 字节的十六进制，调试用。
+func hexPrefix(b []byte, n int) string {
+	if len(b) < n {
+		n = len(b)
+	}
+	return hex.EncodeToString(b[:n])
+}
+
+// subHex 取子头部分的十六进制。长格式 16 字节，短格式 8 字节，
+// 按第三个字节猜不出来，所以两个都留：这里只取前 16 字节。
+func subHex(msg []byte) string {
+	if len(msg) <= mediaHeaderLen {
+		return ""
+	}
+	return hexPrefix(msg[mediaHeaderLen:], subHeaderLen)
 }

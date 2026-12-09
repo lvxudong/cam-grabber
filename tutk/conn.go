@@ -266,8 +266,19 @@ func (c *Conn) WriteCommand(ctrlType uint32, ctrlData []byte) error {
 	}
 }
 
-// ReadPacket reads a media data packet from the camera (blocking).
+// ReadPacket 以旧的结构返回一帧，保留给还没迁到 ReadFrame 的调用方。
+//
+// 25 协议的数据放在 Session25.frames 里，不再是 Session16.rawPkt，
+// 所以这里要分流——直接用 RecvFrameData 会去读一个永远空的队列，
+// 即使有完整的帧已经缓冲好也会一直阻塞。
 func (c *Conn) ReadPacket() (Frame, error) {
+	if s, ok := c.session.(*Session25); ok {
+		rf, err := s.RecvFrame()
+		if err != nil {
+			return Frame{}, err
+		}
+		return Frame{Info: rf.Tail, Data: rf.Data, FrameNo: rf.FrameNo}, nil
+	}
 	return c.session.RecvFrameData()
 }
 
