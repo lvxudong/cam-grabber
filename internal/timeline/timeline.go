@@ -63,7 +63,9 @@ func (c *Clock) Map(devTS uint32, now time.Time) time.Duration {
 	// 推进」去比「距上一帧的墙钟间隔」会每两秒误判一次跳变。
 	devAdv := time.Duration(dev-c.devBase) * time.Millisecond
 	wallAdv := now.Sub(c.alignWall)
-	if devAdv < 0 || wallAdv < 0 || diff(devAdv, wallAdv) > Jump {
+	// 设备时间倒退（超过阈值）才算跳变。设备时间戳是毫秒精度，
+	// 音视频交错时可能出现几毫秒的回退，那是正常的，不该重新对齐。
+	if devAdv < -Jump || wallAdv < 0 || diff(devAdv, wallAdv) > Jump {
 		c.align(now)
 		return c.lastOut
 	}

@@ -213,6 +213,9 @@ func TestReplayRealCapture(t *testing.T) {
 	var prev time.Duration
 	var first = true
 	frames := 0
+	var lastDevMS int64
+	var firstDev int64 = -1
+	var devSteps, outSteps []int64
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -228,6 +231,13 @@ func TestReplayRealCapture(t *testing.T) {
 		if !first && got < prev {
 			t.Fatalf("第 %d 帧输出倒退：%v -> %v", frames, prev, got)
 		}
+		if firstDev < 0 {
+			firstDev = devMS
+		} else {
+			devSteps = append(devSteps, devMS-lastDevMS)
+			outSteps = append(outSteps, int64(got-prev)/1e6)
+		}
+		lastDevMS = devMS
 		prev = got
 		first = false
 		frames++
@@ -236,8 +246,17 @@ func TestReplayRealCapture(t *testing.T) {
 	if frames < 200 {
 		t.Fatalf("fixture 只有 %d 帧", frames)
 	}
-	// 300 帧约 15 秒，正常只该在首帧对齐一次
-	if c.Aligns > 3 {
-		t.Fatalf("300 帧内重新对齐了 %d 次，跳变检测在误判", c.Aligns)
+	// 这份数据平稳推进，正常情况下应该恰好只在首帧对齐一次
+	if c.Aligns != 1 {
+		t.Fatalf("应恰好对齐 1 次，实际 %d 次，跳变检测在误判", c.Aligns)
+	}
+	// 逐帧步长：输出的每一帧增量必须等于设备时间戳的增量
+	if len(devSteps) != len(outSteps) {
+		t.Fatalf("步长数量不一致：设备 %d，输出 %d", len(devSteps), len(outSteps))
+	}
+	for i := range devSteps {
+		if devSteps[i] != outSteps[i] {
+			t.Fatalf("第 %d 帧步长不一致：设备 %dms，输出 %dms", i+1, devSteps[i], outSteps[i])
+		}
 	}
 }
