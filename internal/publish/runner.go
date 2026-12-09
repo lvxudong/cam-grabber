@@ -2,6 +2,7 @@ package publish
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph265"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtplpcm"
+	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
 	"github.com/cenkalti/backoff/v4"
 
 	"github.com/lvxudong/cam-grabber/internal/media"
@@ -238,6 +240,15 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 
 			if err := r.write(c, vMedia, aMedia, vEnc, aEnc, ntpBase, ptsBase, p); err != nil {
+				var queueFull liberrors.ErrClientWriteQueueFull
+				if errors.As(err, &queueFull) {
+					// 队列满只是这一帧没写出去，连接本身是好的。
+					// 关掉重连反而会让下游看到流断掉，所以只丢这一帧、
+					// 等下一个关键帧。
+					r.Dropped.Add(1)
+					r.needKey.Store(true)
+					continue
+				}
 				r.Logf("publish: 写包失败: %v", err)
 				if time.Since(openedAt) > 60*time.Second {
 					bo.Reset()
@@ -266,7 +277,12 @@ func (r *Runner) open(ctx context.Context, ps Params) (*gortsplib.Client, *descr
 		medias = append(medias, &description.Media{Type: description.MediaTypeAudio, Formats: []format.Format{af}})
 	}
 
-	c := &gortsplib.Client{}
+	c := &gortsplib.Client{
+		// 4K 的一个 IDR 有 340KB，会切成 240 多个 RTP 包，而默认队列只有
+		// 256 个，一个 IDR 就能把队列打满。满了之后每个包都写失败，
+		// 于是整条推流被判定为断开、重连，下游看到的就是流一直断。
+		WriteQueueSize: 4096,
+	}
 	if err := c.StartRecording(r.URL, &description.Session{Medias: medias}); err != nil {
 		return nil, nil, nil, err
 	}
