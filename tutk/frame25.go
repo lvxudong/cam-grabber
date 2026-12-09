@@ -70,7 +70,7 @@ func (rf RawFrame) ToFrame() (media.Frame, error) {
 
 	return media.Frame{
 		Kind:    kind,
-		Codec:   ti.Codec,
+		Codec:   media.Codec(ti.Codec),
 		Key:     kind == media.Video && ti.Flags&0x01 != 0,
 		FrameNo: rf.FrameNo,
 		DevTS:   ti.TS,

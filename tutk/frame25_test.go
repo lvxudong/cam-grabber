@@ -80,7 +80,7 @@ func TestRealAudioChunk(t *testing.T) {
 	if f.Kind != media.Audio {
 		t.Fatalf("应为音频，得到 %v", f.Kind)
 	}
-	if f.Codec != CodecPCMA {
+	if f.Codec != media.Codec(CodecPCMA) {
 		t.Fatalf("codec 应为 0x8a，得到 0x%02x", f.Codec)
 	}
 	if len(f.Data) != 800 {

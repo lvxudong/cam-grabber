@@ -55,7 +55,7 @@ func NewWriter(w io.Writer) (*Writer, error) {
 // Write 追加一帧。now 是该帧的到达时间。
 func (w *Writer) Write(fr media.Frame, now time.Time) error {
 	w.buf[0] = byte(fr.Kind)
-	w.buf[1] = fr.Codec
+	w.buf[1] = byte(fr.Codec)
 	if fr.Key {
 		w.buf[2] = 1
 	} else {
@@ -103,7 +103,7 @@ func (r *Reader) Next() (media.Frame, time.Time, error) {
 	}
 	fr := media.Frame{
 		Kind:    media.Kind(hdr[0]),
-		Codec:   hdr[1],
+		Codec:   media.Codec(hdr[1]),
 		Key:     hdr[2] != 0,
 		FrameNo: binary.LittleEndian.Uint32(hdr[3:]),
 		DevTS:   binary.LittleEndian.Uint32(hdr[7:]),

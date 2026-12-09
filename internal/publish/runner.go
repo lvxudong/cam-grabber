@@ -2,6 +2,7 @@ package publish
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"sync"
 	"sync/atomic"
@@ -25,11 +26,19 @@ const queueDepth = 512
 //
 // Push 在摄像头读帧协程里调用，Run 是唯一的消费者，
 // 所以写 RTP 不需要加锁。
+// AudioSpec 描述推上去的音频轨。Codec 为 0 表示不推音频。
+type AudioSpec struct {
+	Codec    media.Codec // CodecPCMA 或 CodecL16
+	Rate     int         // 采样率，比如 16000
+	Channels int         // 声道数
+}
+
+// Runner 维持一条到服务端的推流。
 type Runner struct {
-	URL       string
-	Clock     *timeline.Clock
-	AudioRate int // 0 表示不推音频
-	Logf      func(string, ...any)
+	URL   string
+	Clock *timeline.Clock
+	Audio AudioSpec
+	Logf  func(string, ...any)
 
 	Opens   atomic.Uint64 // 建流次数
 	Dropped atomic.Uint64 // 队列满丢弃的帧数
@@ -160,7 +169,7 @@ func (r *Runner) Run(ctx context.Context) error {
 				}
 				if aMedia != nil {
 					var e2 error
-					aEnc, e2 = afOf(aMedia).CreateEncoder()
+					aEnc, e2 = audioEncoder(aMedia.Formats[0])
 					if e2 != nil {
 						r.Logf("publish: 建音频编码器失败: %v", e2)
 						closeStream()
@@ -208,9 +217,16 @@ func (r *Runner) Run(ctx context.Context) error {
 func (r *Runner) open(ctx context.Context, ps Params) (*gortsplib.Client, *description.Media, *description.Media, error) {
 	vf := &format.H265{PayloadTyp: 96, VPS: ps.VPS, SPS: ps.SPS, PPS: ps.PPS}
 	medias := []*description.Media{{Type: description.MediaTypeVideo, Formats: []format.Format{vf}}}
-	var af *format.G711
-	if r.AudioRate > 0 {
-		af = &format.G711{PayloadTyp: 97, MULaw: false, SampleRate: r.AudioRate, ChannelCount: 1}
+	var af format.Format
+	if r.Audio.Codec != 0 {
+		switch r.Audio.Codec {
+		case media.CodecPCMA:
+			af = &format.G711{PayloadTyp: 97, MULaw: false, SampleRate: r.Audio.Rate, ChannelCount: r.Audio.Channels}
+		case media.CodecL16:
+			af = &format.LPCM{PayloadTyp: 97, BitDepth: 16, SampleRate: r.Audio.Rate, ChannelCount: r.Audio.Channels}
+		default:
+			return nil, nil, nil, fmt.Errorf("publish: 不支持的音频编码 %v", r.Audio.Codec)
+		}
 		medias = append(medias, &description.Media{Type: description.MediaTypeAudio, Formats: []format.Format{af}})
 	}
 
@@ -229,7 +245,17 @@ func (r *Runner) open(ctx context.Context, ps Params) (*gortsplib.Client, *descr
 
 func vfOf(m *description.Media) *format.H265 { return m.Formats[0].(*format.H265) }
 
-func afOf(m *description.Media) *format.G711 { return m.Formats[0].(*format.G711) }
+// audioEncoder 按 format 的具体类型取出编码器。
+// G.711 和 L16 的 CreateEncoder 都返回 *rtplpcm.Encoder，所以类型不用变。
+func audioEncoder(f format.Format) (*rtplpcm.Encoder, error) {
+	switch v := f.(type) {
+	case *format.G711:
+		return v.CreateEncoder()
+	case *format.LPCM:
+		return v.CreateEncoder()
+	}
+	return nil, fmt.Errorf("publish: 不支持的音频格式 %T", f)
+}
 
 // write 把一帧写成 RTP 包。
 // nextPTS 保证同一条轨道的时间戳严格递增。
@@ -266,7 +292,7 @@ func (r *Runner) write(c *gortsplib.Client, vMedia, aMedia *description.Media,
 			return err
 		}
 		for _, pkt := range pkts {
-			pkt.Timestamp += timeline.RTP(p.pts, r.AudioRate, r.aBase)
+			pkt.Timestamp += timeline.RTP(p.pts, r.Audio.Rate, r.aBase)
 			if err := c.WritePacketRTPWithNTP(aMedia, pkt, ntpBase.Add(p.pts)); err != nil {
 				return err
 			}

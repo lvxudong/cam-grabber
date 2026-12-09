@@ -39,7 +39,7 @@ func main() {
 
 	r := &publish.Runner{URL: *pub, Clock: &timeline.Clock{}, Logf: log.Printf}
 	if *audio {
-		r.AudioRate = 16000
+		r.Audio = publish.AudioSpec{Codec: media.CodecPCMA, Rate: 16000, Channels: 1}
 	}
 	var sink camera.Sink = r
 	if *rec != "" {

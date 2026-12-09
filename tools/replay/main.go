@@ -63,7 +63,7 @@ func main() {
 	if *pub != "" {
 		clk := &timeline.Clock{}
 		defer func() { log.Printf("时间轴对齐 %d 次", clk.Aligns) }()
-		runner = &publish.Runner{URL: *pub, Clock: clk, AudioRate: 16000, Logf: log.Printf}
+		runner = &publish.Runner{URL: *pub, Clock: clk, Audio: publish.AudioSpec{Codec: media.CodecPCMA, Rate: 16000, Channels: 1}, Logf: log.Printf}
 		var wg sync.WaitGroup
 		wg.Add(1)
 		go func() { defer wg.Done(); _ = runner.Run(ctx) }()

@@ -303,7 +303,7 @@ func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, 
 		if len(payload) < 5 {
 			continue
 		}
-		if fr.Kind != media.Video || fr.Codec != tutk.CodecH265 {
+		if fr.Kind != media.Video || fr.Codec != media.Codec(tutk.CodecH265) {
 			continue
 		}
 
