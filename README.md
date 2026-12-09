@@ -14,7 +14,7 @@ HEVC 和音频以 RTSP RECORD 推给 [go2rtc](https://github.com/AlexxIT/go2rtc)
 ## 架构
 
 ```
-海马爸比 10.175.0.96 ──TUTK──┐
+海马爸比 ──TUTK──────────────┐
                              │  haima-grabber
                              │    tutk/            会话、帧尾解析
                              │    internal/camera/ 会话循环、START 重发、看门狗
@@ -23,7 +23,7 @@ HEVC 和音频以 RTSP RECORD 推给 [go2rtc](https://github.com/AlexxIT/go2rtc)
                              ├──▶ RTSP RECORD ──▶ go2rtc :18554 ──▶ haima      H.264 2560x1440
                              │      HEVC + PCMA                     haima-sub  H.264 1280x720
                              │
-亲宝宝 10.175.0.82 ──涂鸦───┤  qbb-grabber
+亲宝宝 ───涂鸦 LAN───────────┤  qbb-grabber
                              │    third_party/tuyalan/  涂鸦协议
                              │    internal/source/tuyacam/  AU 组装、L16 转换
                              │
@@ -57,16 +57,16 @@ go build ./cmd/qbb-grabber
 
 ```bash
 # 海马爸比
-export HAIMA_UID=<tutk-uid>
-export HAIMA_PASS=<tutk-password>
-./haima-grabber --host 192.168.1.50 \
+export HAIMA_UID=<TUTK UID>
+export HAIMA_PASS=<TUTK 密码>
+./haima-grabber --host <摄像头 IP> \
   --publish 'rtsp://127.0.0.1:18554/haima-src?timeout=120'
 
 # 亲宝宝
-export QBB_LOCAL_KEY=<local-key>
-export QBB_PASSWORD=<password>
-export QBB_UID=<uid>              # 2026-12 之后的固件会校验
-./qbb-grabber --ip 192.168.1.51 --dev-id <device-id> --clarity 8 \
+export QBB_LOCAL_KEY=<localKey>
+export QBB_PASSWORD=<设备密码>
+export QBB_UID=<UID>              # 2026-12 之后的固件会校验
+./qbb-grabber --ip <摄像头 IP> --dev-id <设备 ID> --clarity 8 \
   --publish 'rtsp://127.0.0.1:18554/qbb-src?timeout=120'
 ```
 
