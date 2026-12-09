@@ -38,16 +38,19 @@ func TestWrap(t *testing.T) {
 	}
 }
 
-// 音频时间戳比视频早 3ms，输出不能倒退。
-func TestInterleaveNoBackward(t *testing.T) {
+// 时钟只负责如实换算，单调性由各轨道自己保证。
+// 音频时间戳比视频早 3ms 时，这里应该给出对应的真实位置（47ms），
+// 而不是夹到视频的 50ms——夹住会让音画错位。
+func TestInterleaveFaithful(t *testing.T) {
 	c := &Clock{}
 	c.Map(100, t0)
-	c.Map(150, t0.Add(50*time.Millisecond))
-	// 音频时间戳比上一帧视频早 3ms
-	got := c.Map(147, t0.Add(51*time.Millisecond))
-	prev := time.Duration(50) * time.Millisecond
-	if got < prev {
-		t.Fatalf("输出倒退：%v < %v", got, prev)
+	video := c.Map(150, t0.Add(50*time.Millisecond))
+	audio := c.Map(147, t0.Add(51*time.Millisecond))
+	if video != 50*time.Millisecond {
+		t.Fatalf("视频应为 50ms，得到 %v", video)
+	}
+	if audio != 47*time.Millisecond {
+		t.Fatalf("音频应如实映射到 47ms，得到 %v", audio)
 	}
 }
 
@@ -127,12 +130,34 @@ func TestRTP(t *testing.T) {
 	}
 }
 
-// 设备时间戳相同的两帧，输出也不能相同（否则下游 muxer 报 dts 重复）。
-func TestSameDevTSStrictlyIncreasing(t *testing.T) {
+// 设备时间戳相同的两帧，时钟给出相同位置；严格递增由各轨道保证。
+func TestSameDevTSFaithful(t *testing.T) {
 	c := &Clock{}
 	a := c.Map(1000, t0)
 	b := c.Map(1000, t0.Add(50*time.Millisecond))
-	if b <= a {
-		t.Fatalf("相同设备时间戳也要求输出递增：%v -> %v", a, b)
+	if a != b {
+		t.Fatalf("相同设备时间戳应映射到同一位置：%v vs %v", a, b)
+	}
+}
+
+// 设备和墙钟按同样节奏推进时，不应误判跳变。
+//
+// 之前的实现拿「自上次对齐的设备推进」去比「距上一帧的墙钟间隔」，
+// 两边基准不同，大约每 2 秒就会误判一次并重新对齐。
+func TestNoFalseJumpOnSteadyStream(t *testing.T) {
+	c := &Clock{}
+	const step = 50 * time.Millisecond
+	var prev time.Duration
+	for i := 0; i < 1400; i++ { // 70 秒
+		now := t0.Add(time.Duration(i) * step)
+		got := c.Map(uint32(i*50), now)
+		want := time.Duration(i) * step
+		if got != want {
+			t.Fatalf("第 %d 帧：期望 %v，得到 %v（发生了误对齐）", i, want, got)
+		}
+		if i > 0 && got <= prev {
+			t.Fatalf("第 %d 帧输出未递增：%v -> %v", i, prev, got)
+		}
+		prev = got
 	}
 }

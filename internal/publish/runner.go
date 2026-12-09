@@ -39,6 +39,11 @@ type Runner struct {
 
 	vBase, aBase uint32
 	needKey      atomic.Bool
+
+	// 每条轨道各自保证时间戳严格递增：设备时间戳是毫秒精度，
+	// 连发两帧时会撞到同一个值，下游 muxer 会报 dts 重复。
+	lastVPTS, lastAPTS time.Duration
+	vPTSSeen, aPTSSeen bool
 }
 
 func (r *Runner) init() {
@@ -103,6 +108,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		aEnc     *rtplpcm.Encoder
 		params   Params
 		openedAt time.Time
+		// ntpBase 是建流那一刻的墙钟，RTCP 的 NTP 字段用它加 PTS。
+		// 用写包时的当前时间会让下游直接拿 RTCP 做音画同步时错位。
+		ntpBase time.Time
 	)
 
 	closeStream := func() {
@@ -160,6 +168,9 @@ func (r *Runner) Run(ctx context.Context) error {
 					}
 				}
 				openedAt = time.Now()
+				ntpBase = openedAt
+				r.lastVPTS, r.lastAPTS = 0, 0
+				r.vPTSSeen, r.aPTSSeen = false, false
 				r.Opens.Add(1)
 				r.needKey.Store(false)
 			}
@@ -181,7 +192,7 @@ func (r *Runner) Run(ctx context.Context) error {
 				r.needKey.Store(false)
 			}
 
-			if err := r.write(c, vMedia, aMedia, vEnc, aEnc, p); err != nil {
+			if err := r.write(c, vMedia, aMedia, vEnc, aEnc, ntpBase, p); err != nil {
 				r.Logf("publish: 写包失败: %v", err)
 				if time.Since(openedAt) > 60*time.Second {
 					bo.Reset()
@@ -221,18 +232,27 @@ func vfOf(m *description.Media) *format.H265 { return m.Formats[0].(*format.H265
 func afOf(m *description.Media) *format.G711 { return m.Formats[0].(*format.G711) }
 
 // write 把一帧写成 RTP 包。
+// nextPTS 保证同一条轨道的时间戳严格递增。
+func nextPTS(last *time.Duration, seen *bool, pts time.Duration) time.Duration {
+	if *seen && pts <= *last {
+		pts = *last + time.Millisecond
+	}
+	*last, *seen = pts, true
+	return pts
+}
+
 func (r *Runner) write(c *gortsplib.Client, vMedia, aMedia *description.Media,
-	vEnc *rtph265.Encoder, aEnc *rtplpcm.Encoder, p payload) error {
+	vEnc *rtph265.Encoder, aEnc *rtplpcm.Encoder, ntpBase time.Time, p payload) error {
 	switch p.fr.Kind {
 	case media.Video:
+		p.pts = nextPTS(&r.lastVPTS, &r.vPTSSeen, p.pts)
 		pkts, err := vEnc.Encode(p.au)
 		if err != nil {
 			return err
 		}
-		ntp := time.Now()
 		for _, pkt := range pkts {
 			pkt.Timestamp += timeline.RTP(p.pts, 90000, r.vBase)
-			if err := c.WritePacketRTPWithNTP(vMedia, pkt, ntp.Add(p.pts)); err != nil {
+			if err := c.WritePacketRTPWithNTP(vMedia, pkt, ntpBase.Add(p.pts)); err != nil {
 				return err
 			}
 		}
@@ -240,14 +260,14 @@ func (r *Runner) write(c *gortsplib.Client, vMedia, aMedia *description.Media,
 		if aMedia == nil {
 			return nil
 		}
+		p.pts = nextPTS(&r.lastAPTS, &r.aPTSSeen, p.pts)
 		pkts, err := aEnc.Encode(p.fr.Data)
 		if err != nil {
 			return err
 		}
-		ntp := time.Now()
 		for _, pkt := range pkts {
 			pkt.Timestamp += timeline.RTP(p.pts, r.AudioRate, r.aBase)
-			if err := c.WritePacketRTPWithNTP(aMedia, pkt, ntp.Add(p.pts)); err != nil {
+			if err := c.WritePacketRTPWithNTP(aMedia, pkt, ntpBase.Add(p.pts)); err != nil {
 				return err
 			}
 		}

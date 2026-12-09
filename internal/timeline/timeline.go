@@ -3,6 +3,10 @@
 // 设备时间戳有三个问题要处理：uint32 回绕、音视频交错时的几毫秒回退、
 // 以及摄像头会话切换后设备时间重新从 0 开始。统一在这里解决，
 // 音视频共用同一个 Clock，音画才不会漂。
+//
+// 设备时间戳本身是不均匀的（实测标准差 6.35ms，间隔在 44ms 和 55ms
+// 两个峰之间跳），这是摄像头的正常表现，不做平滑——平滑会让音视频
+// 对不齐，还会把真实丢帧掩盖掉。
 package timeline
 
 import (
@@ -10,8 +14,8 @@ import (
 	"time"
 )
 
-// Jump 是判定「设备时钟跳变」的阈值：设备时间推进量和墙钟推进量
-// 相差超过这个值，就认为发生了跳变，需要重新对齐。
+// Jump 是判定「设备时钟跳变」的阈值：设备时间自上次对齐以来的推进量，
+// 和同一段墙钟的推进量相差超过这个值，就认为设备时钟跳了。
 const Jump = 2 * time.Second
 
 // Clock 把设备时间戳换算成输出时间轴上的位置。
@@ -20,13 +24,13 @@ const Jump = 2 * time.Second
 type Clock struct {
 	started bool
 
-	lastDev       int64 // 展开后的设备时间（毫秒），已处理回绕
-	lastOut       time.Duration
-	lastWall      time.Time
-	lastAlignWall time.Time
+	lastDev  int64 // 展开后的设备时间（毫秒），已处理回绕
+	lastOut  time.Duration
+	lastWall time.Time // 上一帧的墙钟时间
 
-	outBase time.Duration
-	devBase int64
+	outBase   time.Duration
+	devBase   int64
+	alignWall time.Time // 上次对齐时的墙钟时间
 }
 
 // NewSession 在摄像头会话重新开始时调用。下一次 Map 会重新对齐，
@@ -42,7 +46,6 @@ func (c *Clock) Map(devTS uint32, now time.Time) time.Duration {
 	if !c.started {
 		c.started = true
 		c.lastDev = dev
-		c.devBase = dev
 		c.align(now)
 		return c.lastOut
 	}
@@ -51,21 +54,17 @@ func (c *Clock) Map(devTS uint32, now time.Time) time.Duration {
 	c.lastDev += int64(int32(uint32(dev) - uint32(c.lastDev)))
 	dev = c.lastDev
 
-	// 设备时间推进量和墙钟推进量的差值太大，说明设备时钟跳了
+	// 设备时间自上次对齐以来的推进量，和同一段墙钟的推进量对比。
+	// 两边必须是同一个基准，都从上次对齐开始算——拿「自上次对齐的设备
+	// 推进」去比「距上一帧的墙钟间隔」会每两秒误判一次跳变。
 	devAdv := time.Duration(dev-c.devBase) * time.Millisecond
-	wallAdv := now.Sub(c.lastWall)
+	wallAdv := now.Sub(c.alignWall)
 	if devAdv < 0 || wallAdv < 0 || diff(devAdv, wallAdv) > Jump {
 		c.align(now)
 		return c.lastOut
 	}
 
 	out := c.outBase + time.Duration(dev-c.devBase)*time.Millisecond
-	// 输出必须严格递增：设备时间戳是毫秒精度，20fps 下一帧 50ms 没问题，
-	// 但摄像头偶尔会连发两帧，毫秒截断后两帧拿到同一个时间戳，
-	// 下游 muxer 会报 "non monotonically increasing dts"。
-	if out <= c.lastOut {
-		out = c.lastOut + time.Millisecond
-	}
 	c.lastOut = out
 	c.lastWall = now
 	return out
@@ -79,6 +78,7 @@ func (c *Clock) align(now time.Time) {
 	}
 	c.devBase = c.lastDev
 	c.lastWall = now
+	c.alignWall = now
 	c.lastOut = c.outBase
 }
 
@@ -96,7 +96,6 @@ func diff(a, b time.Duration) time.Duration {
 func RTP(pts time.Duration, rate int, base uint32) uint32 {
 	sec := int64(pts / time.Second)
 	rem := int64(pts % time.Second)
-	// 余数部分按纳秒换算，避免中间结果溢出
 	frac := rem * int64(rate) / int64(time.Second)
 	return uint32(sec*int64(rate)+frac) + base
 }

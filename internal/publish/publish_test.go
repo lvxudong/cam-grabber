@@ -2,6 +2,7 @@ package publish
 
 import (
 	"testing"
+	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
 )
@@ -92,5 +93,42 @@ func TestParamsEqual(t *testing.T) {
 	q.PPS[len(q.PPS)-1] ^= 0xff
 	if p.Equal(q) {
 		t.Fatal("不同的参数集不应相等")
+	}
+}
+
+// nextPTS 保证同一条轨道严格递增：设备时间戳毫秒截断后可能撞车。
+func TestNextPTS(t *testing.T) {
+	var last time.Duration
+	var seen bool
+
+	if got := nextPTS(&last, &seen, 50*time.Millisecond); got != 50*time.Millisecond {
+		t.Fatalf("第一帧应原样返回，得到 %v", got)
+	}
+	// 同一毫秒的两帧
+	if got := nextPTS(&last, &seen, 50*time.Millisecond); got != 51*time.Millisecond {
+		t.Fatalf("撞车时应 +1ms，得到 %v", got)
+	}
+	// 倒退也要抬起来
+	if got := nextPTS(&last, &seen, 40*time.Millisecond); got != 52*time.Millisecond {
+		t.Fatalf("倒退时应抬到 52ms，得到 %v", got)
+	}
+	// 正常情况下不干预
+	if got := nextPTS(&last, &seen, 100*time.Millisecond); got != 100*time.Millisecond {
+		t.Fatalf("正常前进应原样返回，得到 %v", got)
+	}
+}
+
+// 视频和音频各自独立递增：一个轨道的撞车不应影响另一个。
+func TestNextPTSPerTrack(t *testing.T) {
+	var vl, al time.Duration
+	var vs, as bool
+	nextPTS(&vl, &vs, 100*time.Millisecond)
+	nextPTS(&al, &as, 100*time.Millisecond)
+	// 视频撞车推到 101，音频不受影响
+	if got := nextPTS(&vl, &vs, 100*time.Millisecond); got != 101*time.Millisecond {
+		t.Fatalf("视频应推到 101ms，得到 %v", got)
+	}
+	if got := nextPTS(&al, &as, 110*time.Millisecond); got != 110*time.Millisecond {
+		t.Fatalf("音频应保持 110ms，得到 %v", got)
 	}
 }
