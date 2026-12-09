@@ -3,6 +3,7 @@ package tutk
 import (
 	"bytes"
 	"encoding/binary"
+	"github.com/lvxudong/haima-grabber/internal/media"
 	"net"
 	"testing"
 )
@@ -76,16 +77,16 @@ func TestFrameTailCutExactly(t *testing.T) {
 		}
 	}()
 	s := NewSession25(srv, make([]byte, 8))
-	s.rawPkt = make(chan Frame, 4)
+	s.frames = make(chan RawFrame, 4)
 
 	cmd := buildMediaCmd(1, true, video, 1)
 	if got := s.handleChunk(cmd, false); got != msgMediaFrame {
 		t.Fatalf("期望 msgMediaFrame，得到 %d", got)
 	}
 
-	pkt := <-s.rawPkt
-	if len(pkt.Info) != frameInfoLen {
-		t.Fatalf("帧尾应为 %d 字节，得到 %d", frameInfoLen, len(pkt.Info))
+	pkt := <-s.frames
+	if len(pkt.Tail) != frameInfoLen {
+		t.Fatalf("帧尾应为 %d 字节，得到 %d", frameInfoLen, len(pkt.Tail))
 	}
 	if !bytes.Equal(pkt.Data, video) {
 		t.Fatalf("视频数据被改动：期望 %d 字节，得到 %d，首字节 0x%02x",
@@ -117,15 +118,19 @@ func TestFrameCarriesMetadata(t *testing.T) {
 	key[0] = 0x05
 	s.handleChunk(key, false)
 
-	f := <-s.rawPkt
+	f := <-s.frames
 	if f.FrameNo != 42 {
 		t.Fatalf("帧号应为 42，得到 %d", f.FrameNo)
 	}
-	if !f.Key {
+	mf, err := f.ToFrame()
+	if err != nil {
+		t.Fatalf("ToFrame: %v", err)
+	}
+	if !mf.Key {
 		t.Fatal("应标记为关键帧")
 	}
-	if f.Audio {
-		t.Fatal("不应标记为音频")
+	if mf.Kind != media.Video {
+		t.Fatalf("应为视频，得到 %v", mf.Kind)
 	}
 	if len(f.Data) != 1000 {
 		t.Fatalf("载荷应为 1000 字节，得到 %d", len(f.Data))
@@ -139,11 +144,17 @@ func TestAudioFrameFlagged(t *testing.T) {
 
 	a := buildMediaCmdKey(1, true, make([]byte, 800), 7, false)
 	a[0] = 0x03
+	// 帧尾的 codec 要写成音频编码，ToFrame 才会识别成音频
+	a[len(a)-24] = CodecPCMA
 	s.handleChunk(a, false)
 
-	f := <-s.rawPkt
-	if !f.Audio {
-		t.Fatal("应标记为音频帧")
+	f := <-s.frames
+	mf, err := f.ToFrame()
+	if err != nil {
+		t.Fatalf("ToFrame: %v", err)
+	}
+	if mf.Kind != media.Audio {
+		t.Fatalf("应为音频，得到 %v", mf.Kind)
 	}
 	if f.FrameNo != 7 {
 		t.Fatalf("帧号应为 7，得到 %d", f.FrameNo)
@@ -156,7 +167,7 @@ func TestQueueOverflowVisibleByFrameNo(t *testing.T) {
 	s, cli := newTestSession(t)
 	defer cli.Close()
 	// 缩小队列以便制造溢出
-	s.rawPkt = make(chan Frame, 2)
+	s.frames = make(chan RawFrame, 2)
 
 	for i := uint32(1); i <= 4; i++ {
 		cmd := buildMediaCmdKey(1, true, make([]byte, 500), i, false)
@@ -164,11 +175,11 @@ func TestQueueOverflowVisibleByFrameNo(t *testing.T) {
 		s.handleChunk(cmd, false)
 	}
 
-	if len(s.rawPkt) != 2 {
-		t.Fatalf("队列应只剩 2 帧，实际 %d", len(s.rawPkt))
+	if len(s.frames) != 2 {
+		t.Fatalf("队列应只剩 2 帧，实际 %d", len(s.frames))
 	}
-	first := <-s.rawPkt
-	second := <-s.rawPkt
+	first := <-s.frames
+	second := <-s.frames
 	// 剩下的是最后两帧，帧号 3 和 4
 	if first.FrameNo != 3 || second.FrameNo != 4 {
 		t.Fatalf("应剩下帧号 3、4，实际 %d、%d", first.FrameNo, second.FrameNo)
@@ -192,6 +203,6 @@ func newTestSession(t *testing.T) (*Session25, net.Conn) {
 		}
 	}()
 	s := NewSession25(srv, make([]byte, 8))
-	s.rawPkt = make(chan Frame, 8)
+	s.frames = make(chan RawFrame, 8)
 	return s, cli
 }

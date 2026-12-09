@@ -1,0 +1,239 @@
+package publish
+
+import (
+	"context"
+	"log"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/bluenviron/gortsplib/v5"
+	"github.com/bluenviron/gortsplib/v5/pkg/description"
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/cenkalti/backoff/v4"
+
+	"github.com/lvxudong/haima-grabber/internal/media"
+	"github.com/lvxudong/haima-grabber/internal/timeline"
+)
+
+// queueDepth 是排队等推流的帧数。满了说明推流跟不上，丢帧并计数。
+const queueDepth = 512
+
+// Runner 维持一条到服务端的推流。
+//
+// Push 在摄像头读帧协程里调用，Run 是唯一的消费者，
+// 所以写 RTP 不需要加锁。
+type Runner struct {
+	URL       string
+	Clock     *timeline.Clock
+	AudioRate int // 0 表示不推音频
+	Logf      func(string, ...any)
+
+	Opens   atomic.Uint64 // 建流次数
+	Dropped atomic.Uint64 // 队列满丢弃的帧数
+
+	once sync.Once
+	q    chan payload
+
+	vBase, aBase uint32
+	needKey      atomic.Bool
+}
+
+func (r *Runner) init() {
+	r.once.Do(func() {
+		r.q = make(chan payload, queueDepth)
+		if r.Clock == nil {
+			r.Clock = &timeline.Clock{}
+		}
+		if r.Logf == nil {
+			r.Logf = log.Printf
+		}
+		r.vBase = timeline.RandBase()
+		r.aBase = timeline.RandBase()
+		r.needKey.Store(true)
+	})
+}
+
+// SessionStart 在摄像头会话重新开始时调用，让时间轴重新对齐。
+// 推流连接不动——下游不会因为摄像头重连而断开。
+func (r *Runner) SessionStart() {
+	r.init()
+	r.Clock.NewSession()
+}
+
+// Push 入队一帧。不阻塞：队列满就丢并计数，视频丢帧后等下一个关键帧。
+func (r *Runner) Push(fr media.Frame) {
+	r.init()
+
+	p := payload{fr: fr, pts: r.Clock.Map(fr.DevTS, time.Now())}
+	if fr.Kind == media.Video {
+		au, err := SplitAU(fr.Data)
+		if err != nil {
+			r.Logf("publish: 拆分 AU 失败: %v", err)
+			return
+		}
+		p.au = au
+	}
+
+	select {
+	case r.q <- p:
+	default:
+		r.Dropped.Add(1)
+		if fr.Kind == media.Video {
+			r.needKey.Store(true)
+		}
+	}
+}
+
+// Run 消费队列直到 ctx 取消。
+func (r *Runner) Run(ctx context.Context) error {
+	r.init()
+
+	bo := backoff.NewExponentialBackOff()
+	bo.InitialInterval, bo.MaxInterval, bo.MaxElapsedTime = 3*time.Second, 60*time.Second, 0
+	bo.Reset()
+
+	var (
+		c        *gortsplib.Client
+		vMedia   *description.Media
+		aMedia   *description.Media
+		params   Params
+		openedAt time.Time
+	)
+
+	closeStream := func() {
+		if c != nil {
+			c.Close()
+			c = nil
+			vMedia, aMedia = nil, nil
+		}
+	}
+	defer closeStream()
+
+	for {
+		select {
+		case <-ctx.Done():
+			closeStream()
+			return ctx.Err()
+		case p := <-r.q:
+			if c == nil {
+				// 还没建流：只在关键帧处建，否则下游从 P 帧开始解不出来
+				if p.fr.Kind != media.Video || !p.fr.Key {
+					continue
+				}
+				ps, ok := ParamsFromAU(p.au)
+				if !ok {
+					r.Logf("publish: 关键帧缺少参数集，跳过")
+					continue
+				}
+				nc, vm, am, err := r.open(ctx, ps)
+				if err != nil {
+					r.Logf("publish: 建流失败: %v，%v 后重试", err, bo.NextBackOff())
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(bo.NextBackOff()):
+					}
+					continue
+				}
+				c, vMedia, aMedia, params = nc, vm, am, ps
+				openedAt = time.Now()
+				r.Opens.Add(1)
+				r.needKey.Store(false)
+			}
+
+			// 参数集变了要重建，否则下游用旧的参数集解新帧
+			if p.fr.Kind == media.Video && p.fr.Key {
+				if ps, ok := ParamsFromAU(p.au); ok && !ps.Equal(params) {
+					r.Logf("publish: 参数集变化，重建推流")
+					closeStream()
+					r.needKey.Store(true)
+					continue
+				}
+			}
+
+			if r.needKey.Load() {
+				if p.fr.Kind == media.Video && !p.fr.Key {
+					continue
+				}
+				r.needKey.Store(false)
+			}
+
+			if err := r.write(c, vMedia, aMedia, p); err != nil {
+				r.Logf("publish: 写包失败: %v", err)
+				if time.Since(openedAt) > 60*time.Second {
+					bo.Reset()
+				}
+				closeStream()
+				r.needKey.Store(true)
+			}
+		}
+	}
+}
+
+// open 建一条 RTSP RECORD 连接。
+func (r *Runner) open(ctx context.Context, ps Params) (*gortsplib.Client, *description.Media, *description.Media, error) {
+	vf := &format.H265{PayloadTyp: 96, VPS: ps.VPS, SPS: ps.SPS, PPS: ps.PPS}
+	medias := []*description.Media{{Type: description.MediaTypeVideo, Formats: []format.Format{vf}}}
+	var af *format.G711
+	if r.AudioRate > 0 {
+		af = &format.G711{PayloadTyp: 97, MULaw: false, SampleRate: r.AudioRate, ChannelCount: 1}
+		medias = append(medias, &description.Media{Type: description.MediaTypeAudio, Formats: []format.Format{af}})
+	}
+
+	c := &gortsplib.Client{}
+	if err := c.StartRecording(r.URL, &description.Session{Medias: medias}); err != nil {
+		return nil, nil, nil, err
+	}
+
+	vm := medias[0]
+	var am *description.Media
+	if len(medias) > 1 {
+		am = medias[1]
+	}
+	return c, vm, am, nil
+}
+
+// write 把一帧写成 RTP 包。
+func (r *Runner) write(c *gortsplib.Client, vMedia, aMedia *description.Media, p payload) error {
+	switch p.fr.Kind {
+	case media.Video:
+		vf := vMedia.Formats[0].(*format.H265)
+		enc, err := vf.CreateEncoder()
+		if err != nil {
+			return err
+		}
+		pkts, err := enc.Encode(p.au)
+		if err != nil {
+			return err
+		}
+		ntp := time.Now()
+		for _, pkt := range pkts {
+			pkt.Timestamp += timeline.RTP(p.pts, 90000, r.vBase)
+			if err := c.WritePacketRTPWithNTP(vMedia, pkt, ntp.Add(p.pts)); err != nil {
+				return err
+			}
+		}
+	case media.Audio:
+		if aMedia == nil {
+			return nil
+		}
+		af := aMedia.Formats[0].(*format.G711)
+		enc, err := af.CreateEncoder()
+		if err != nil {
+			return err
+		}
+		pkts, err := enc.Encode(p.fr.Data)
+		if err != nil {
+			return err
+		}
+		ntp := time.Now()
+		for _, pkt := range pkts {
+			pkt.Timestamp += timeline.RTP(p.pts, r.AudioRate, r.aBase)
+			if err := c.WritePacketRTPWithNTP(aMedia, pkt, ntp.Add(p.pts)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

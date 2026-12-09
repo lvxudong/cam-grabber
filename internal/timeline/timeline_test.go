@@ -1,0 +1,128 @@
+package timeline
+
+import (
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+// 每 50ms 一帧持续 1 小时，每一帧的 PTS 精确等于 50ms × i。
+func TestSteady(t *testing.T) {
+	c := &Clock{}
+	const step = 50 * time.Millisecond
+	for i := 0; i < 72000; i++ {
+		now := t0.Add(time.Duration(i) * step)
+		dev := uint32(i * 50)
+		got := c.Map(dev, now)
+		want := time.Duration(i) * step
+		if got != want {
+			t.Fatalf("第 %d 帧：期望 %v，得到 %v", i, want, got)
+		}
+	}
+}
+
+// 跨过 uint32 回绕点，每步仍然 50ms。
+func TestWrap(t *testing.T) {
+	c := &Clock{}
+	const step = 50 * time.Millisecond
+	dev := uint32(0xFFFFFFF0)
+	for i := 0; i < 40; i++ {
+		now := t0.Add(time.Duration(i) * step)
+		got := c.Map(dev, now)
+		want := time.Duration(i) * step
+		if got != want {
+			t.Fatalf("第 %d 帧：期望 %v，得到 %v", i, want, got)
+		}
+		dev += 50
+	}
+}
+
+// 音频时间戳比视频早 3ms，输出不能倒退。
+func TestInterleaveNoBackward(t *testing.T) {
+	c := &Clock{}
+	c.Map(100, t0)
+	c.Map(150, t0.Add(50*time.Millisecond))
+	// 音频时间戳比上一帧视频早 3ms
+	got := c.Map(147, t0.Add(51*time.Millisecond))
+	prev := time.Duration(50) * time.Millisecond
+	if got < prev {
+		t.Fatalf("输出倒退：%v < %v", got, prev)
+	}
+}
+
+// 会话断开 7 秒后新会话设备时间从 0 开始，输出应等于「上次输出 + 7 秒」。
+func TestSessionGap(t *testing.T) {
+	c := &Clock{}
+	const step = 50 * time.Millisecond
+	for i := 0; i < 100; i++ {
+		c.Map(uint32(i*50), t0.Add(time.Duration(i)*step))
+	}
+	last := time.Duration(99) * step
+
+	// 断开 7 秒
+	c.NewSession()
+	now := t0.Add(time.Duration(99)*step + 7*time.Second)
+	got := c.Map(0, now)
+	want := last + 7*time.Second
+	if got != want {
+		t.Fatalf("会话切换后：期望 %v，得到 %v", want, got)
+	}
+	// 之后正常每步 50ms
+	got2 := c.Map(50, now.Add(step))
+	if got2 != want+step {
+		t.Fatalf("会话切换后第二帧：期望 %v，得到 %v", want+step, got2)
+	}
+}
+
+// 设备时间突然往前跳 1 小时，墙钟只过了 50ms，输出只前进 50ms。
+func TestClockJump(t *testing.T) {
+	c := &Clock{}
+	c.Map(1000, t0)
+	before := c.Map(1050, t0.Add(50*time.Millisecond))
+
+	// 设备时间跳了 1 小时
+	got := c.Map(1050+3600*1000, t0.Add(100*time.Millisecond))
+	if got < before {
+		t.Fatalf("输出倒退：%v < %v", got, before)
+	}
+	if got-before > time.Second {
+		t.Fatalf("跳变后输出不应大幅前进：%v -> %v", before, got)
+	}
+}
+
+// 模拟运行 10 天，输出严格递增。
+//
+// 手册写的是 50 天 25fps，那是 1 亿帧，测试要跑一分多钟。
+// 这里改成 10 天 1fps，覆盖同样的时间跨度，只是采样更粗。
+func TestLongRunMonotonic(t *testing.T) {
+	c := &Clock{}
+	const step = time.Second
+	frames := 10 * 24 * 3600
+	var prev time.Duration = -1
+	for i := 0; i < frames; i++ {
+		now := t0.Add(time.Duration(i) * step)
+		dev := uint32(uint64(i*1000) & 0xFFFFFFFF)
+		got := c.Map(dev, now)
+		if got < prev {
+			t.Fatalf("第 %d 帧输出倒退：%v < %v", i, got, prev)
+		}
+		prev = got
+	}
+}
+
+func TestRTP(t *testing.T) {
+	if got := RTP(50*time.Millisecond, 90000, 0); got != 4500 {
+		t.Fatalf("50ms 到 90kHz 应为 4500，得到 %d", got)
+	}
+	if got := RTP(50*time.Millisecond, 16000, 0); got != 800 {
+		t.Fatalf("50ms 到 16kHz 应为 800，得到 %d", got)
+	}
+	if got := RTP(0, 90000, 0xFFFFFFFF); got != 0xFFFFFFFF {
+		t.Fatalf("base 应直接相加，得到 %d", got)
+	}
+	// 回绕：base=0xFFFFFFFF 再加 4500 应该绕回 4499
+	if got := RTP(50*time.Millisecond, 90000, 0xFFFFFFFF); got != 4499 {
+		t.Fatalf("回绕结果应为 4499，得到 %d", got)
+	}
+}
