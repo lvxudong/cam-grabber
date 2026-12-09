@@ -1,10 +1,13 @@
 package publish
 
 import (
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
+
+	"github.com/lvxudong/cam-grabber/internal/media"
 )
 
 // 真实的 Annex-B 关键帧：VPS + SPS + PPS + IDR。
@@ -131,4 +134,47 @@ func TestNextPTSPerTrack(t *testing.T) {
 	if got := nextPTS(&al, &as, 110*time.Millisecond); got != 110*time.Millisecond {
 		t.Fatalf("音频应保持 110ms，得到 %v", got)
 	}
+}
+
+// 并发调用 Push 不能有数据竞争。
+//
+// 涂鸦那边不同的 KCP 媒体通道会同时回调，音视频帧会并发进来。
+// 每个回调都要调 Clock.Map，而 Map 会改共享的设备时间基准。
+func TestConcurrentPushNoRace(t *testing.T) {
+	r := &Runner{Logf: t.Logf}
+	r.init()
+
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				if g%2 == 0 {
+					r.Push(media.Frame{
+						Kind: media.Video, Codec: media.CodecH265,
+						Key: i == 0, FrameNo: uint32(i), DevTS: uint32(1000 + i*50),
+						Data: realKeyAU(),
+					})
+				} else {
+					r.Push(media.Frame{
+						Kind: media.Audio, Codec: media.CodecL16,
+						DevTS: uint32(1000 + i*16), Data: make([]byte, 512),
+					})
+				}
+			}
+		}(g)
+	}
+
+	// 同时重置时钟，模拟摄像头会话重连
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			r.SessionStart()
+			time.Sleep(time.Millisecond)
+		}
+	}()
+
+	wg.Wait()
 }

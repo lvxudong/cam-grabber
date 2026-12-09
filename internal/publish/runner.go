@@ -43,8 +43,9 @@ type Runner struct {
 	Opens   atomic.Uint64 // 建流次数
 	Dropped atomic.Uint64 // 队列满丢弃的帧数
 
-	once sync.Once
-	q    chan payload
+	once   sync.Once
+	pushMu sync.Mutex // 保护 Clock 和入队顺序
+	q      chan payload
 
 	vBase, aBase uint32
 	needKey      atomic.Bool
@@ -74,12 +75,21 @@ func (r *Runner) init() {
 // 推流连接不动——下游不会因为摄像头重连而断开。
 func (r *Runner) SessionStart() {
 	r.init()
+	// 和 Push 走同一把锁，保证「重置时钟」不会插在一次映射中间。
+	r.pushMu.Lock()
+	defer r.pushMu.Unlock()
 	r.Clock.NewSession()
 }
 
 // Push 入队一帧。不阻塞：队列满就丢并计数，视频丢帧后等下一个关键帧。
 func (r *Runner) Push(fr media.Frame) {
 	r.init()
+
+	// 涂鸦那边不同的 KCP 媒体通道会并发调用 Push。Clock.Map 会改共享的
+	// 设备时间基准和上一帧时间，必须和时间戳计算、入队放在同一个有序
+	// 操作里，否则音视频的时间戳会算错。
+	r.pushMu.Lock()
+	defer r.pushMu.Unlock()
 
 	p := payload{fr: fr, pts: r.Clock.Map(fr.DevTS, time.Now())}
 	if fr.Kind == media.Video {
