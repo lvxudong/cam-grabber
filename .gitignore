@@ -6,3 +6,5 @@
 # 编译产物
 /replay
 /replay-*
+/discoverprobe
+/discoverprobe-*

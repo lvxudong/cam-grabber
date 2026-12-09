@@ -7,12 +7,14 @@ import (
 	"errors"
 	"flag"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/lvxudong/cam-grabber/internal/discover"
 	"github.com/lvxudong/cam-grabber/internal/media"
 	"github.com/lvxudong/cam-grabber/internal/publish"
 	"github.com/lvxudong/cam-grabber/internal/record"
@@ -23,13 +25,15 @@ import (
 )
 
 func main() {
-	ip := flag.String("ip", "", "摄像头 IP（必填；请在路由器上做 DHCP 地址保留）")
+	ip := flag.String("ip", "", "摄像头 IP；留空则自动发现")
 	devID := flag.String("dev-id", "", "设备 ID（必填）")
 	clarity := flag.Uint("clarity", 8, "清晰度：2=720p 4=1080p 8=4K")
 	pub := flag.String("publish", "rtsp://127.0.0.1:18554/qbb-src?timeout=120", "推流地址")
 	audio := flag.Bool("audio", true, "推送音频轨（L16/16000）")
 	rec := flag.String("record-frames", "", "同时把帧录到文件（排障用）")
 	statsEvery := flag.Duration("stats-interval", 60*time.Second, "统计打印间隔；排查时可临时调成 10s")
+	discoverOn := flag.Bool("discover", true, "连不上时在局域网里按 devId 自动发现摄像头 IP")
+	discoverTimeout := flag.Duration("discover-timeout", 4*time.Second, "单次发现的超时")
 	distinctIV := flag.Bool("distinct-candidate-iv", true,
 		"candidate 帧用独立的 AES-GCM IV；固件不接受时用这个开关关掉")
 	flag.Parse()
@@ -37,8 +41,11 @@ func main() {
 	localKey := os.Getenv("QBB_LOCAL_KEY")
 	password := os.Getenv("QBB_PASSWORD")
 	uid := os.Getenv("QBB_UID")
-	if *ip == "" || *devID == "" || localKey == "" || password == "" || uid == "" {
-		log.Fatal("需要 --ip / --dev-id，以及环境变量 QBB_LOCAL_KEY / QBB_PASSWORD / QBB_UID")
+	if *devID == "" || localKey == "" || password == "" || uid == "" {
+		log.Fatal("需要 --dev-id，以及环境变量 QBB_LOCAL_KEY / QBB_PASSWORD / QBB_UID")
+	}
+	if *ip == "" && !*discoverOn {
+		log.Fatal("--ip 为空时必须开着 --discover")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -65,7 +72,48 @@ func main() {
 	stats := &tuyacam.SourceStats{}
 	go logStats(ctx, stats, r, *statsEvery)
 
+	// 最近一次发现拿到的 version，用来设置协议版本
+	var lastInfo discover.TuyaInfo
+	var infoMu sync.Mutex
+	// 没发现过时按 3.5 处理（lan 里 Version 零值就是 3.5）
+	versionOf := func() lan.Version {
+		infoMu.Lock()
+		defer infoMu.Unlock()
+		if lastInfo.Version == "" {
+			return 0
+		}
+		v, err := lan.ParseVersion(lastInfo.Version)
+		if err != nil {
+			return 0
+		}
+		return v
+	}
+	loc := &discover.Locator{
+		Discover: func(ctx context.Context) (net.IP, error) {
+			info, found, err := discover.Tuya(ctx, *devID, nil, true,
+				discover.WithPort(discover.BroadcastTargets(), 7000), discover.LocalIPv4())
+			if err != nil {
+				return nil, err
+			}
+			infoMu.Lock()
+			lastInfo = info
+			infoMu.Unlock()
+			return found, nil
+		},
+		Timeout:  *discoverTimeout,
+		Disabled: !*discoverOn,
+		Logf:     log.Printf,
+	}
+	if *ip != "" {
+		loc.Static = net.ParseIP(*ip)
+	}
+	if addrs := discover.BroadcastTargets(); len(addrs) > 0 {
+		log.Printf("自动发现：%v → UDP 6666/6667/7000", addrs)
+	}
+
 	cfg := tuyacam.Config{
+		Locator: loc,
+		Version: versionOf,
 		Client: lan.ClientConfig{
 			DeviceID: *devID,
 			LocalKey: localKey,

@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
 
+	"github.com/lvxudong/cam-grabber/internal/discover"
 	"github.com/lvxudong/cam-grabber/internal/media"
 	"github.com/lvxudong/cam-grabber/internal/source"
 	"github.com/lvxudong/cam-grabber/third_party/tuyalan"
@@ -27,6 +29,13 @@ type Config struct {
 
 	// HealthyAfter 是会话跑满多久才重置退避。
 	HealthyAfter time.Duration
+
+	// Locator 为 nil 时直接用 Client.IP（测试和过渡用）。
+	Locator *discover.Locator
+
+	// Version 返回本次会话该用的协议版本。发现结果里带了 version 字段，
+	// 有了它就不用写死 3.5。返回 0 表示用 lan 的默认值。
+	Version func() lan.Version
 
 	// NewBackOff 便于测试替换。
 	NewBackOff func() backoff.BackOff
@@ -106,6 +115,8 @@ func Run(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats) err
 
 func session(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats) error {
 	asm := NewAssembler(st)
+	var loc *discover.Locator
+	var reportIP string
 	var mu sync.Mutex // OnVideo 会被多个 consume 协程并发调用
 
 	closed := make(chan error, 1)
@@ -127,6 +138,27 @@ func session(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats)
 	var audioWarned atomic.Bool
 
 	cc := cfg.Client
+	if cfg.Locator != nil {
+		ip, err := cfg.Locator.Locate(ctx)
+		if err != nil {
+			return err
+		}
+		cc.IP = ip.String()
+		// 协议版本优先用发现结果，不再写死 3.5
+		if cfg.Version != nil {
+			if v := cfg.Version(); v != 0 {
+				cc.Version = v
+				cfg.Logf("tuyacam: 用发现到的协议版本 %s", v)
+			}
+		}
+	}
+	// 上报必须紧跟在 Start 之后：这个会话是常驻的，结束时几乎总是带着
+	// 错误（OnClosed、看门狗超时、ctx 取消），用 defer 上报的话成功永远
+	// 记不下来，last 一直是空的，每次重连都要重新发现。
+	reportIP = cc.IP
+	if cfg.Locator != nil && reportIP != "" {
+		loc = cfg.Locator
+	}
 	cc.OnVideo = func(v *lan.VideoFrame) {
 		mu.Lock()
 		au := asm.Push(v.NAL, v.Timestamp)
@@ -171,7 +203,13 @@ func session(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats)
 
 	cli := newClient(cc)
 	if err := cli.Start(ctx); err != nil {
+		if loc != nil {
+			loc.Report(net.ParseIP(reportIP), err)
+		}
 		return err
+	}
+	if loc != nil {
+		loc.Report(net.ParseIP(reportIP), nil)
 	}
 	st.Sessions.Add(1)
 	defer cli.Close()

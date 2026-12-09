@@ -3,12 +3,14 @@ package tuyacam
 import (
 	"context"
 	"errors"
+	"net"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
 
+	"github.com/lvxudong/cam-grabber/internal/discover"
 	"github.com/lvxudong/cam-grabber/internal/media"
 	"github.com/lvxudong/cam-grabber/third_party/tuyalan"
 )
@@ -273,3 +275,55 @@ func TestConcurrentOnVideo(t *testing.T) {
 		t.Fatal("应当输出至少一个 AU")
 	}
 }
+
+// Start 成功之后必须立刻把 IP 报告给 Locator。
+//
+// 这个会话是常驻的，结束时几乎总是带着错误（OnClosed、看门狗超时、
+// ctx 取消）。如果用 defer 上报，Report(ip, nil) 永远不会被调用，
+// last 一直是空的，每次重连都要重新发现。
+func TestLocatorReportsSuccessAfterStart(t *testing.T) {
+	ip := net.ParseIP("10.0.0.9")
+	loc := &discover.Locator{Disabled: true, Static: ip}
+
+	stubClient(t, func(_ context.Context, cc lan.ClientConfig) {
+		// 会话正常跑，然后因为看门狗超时结束（带着错误）
+		time.Sleep(50 * time.Millisecond)
+		cc.OnClosed(errors.New("会话被判定为超时"))
+	})
+
+	cfg := Config{Client: lan.ClientConfig{}, Locator: loc,
+		IdleTimeout: 500 * time.Millisecond, Logf: t.Logf}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = Run(ctx, cfg, &recorder{}, &SourceStats{})
+
+	if got := loc.Last(); got == nil || !got.Equal(ip) {
+		t.Fatalf("Start 成功后应当记下 IP，Last()=%v", got)
+	}
+}
+
+// Start 失败时也要上报，让 Locator 按错误类型计数。
+func TestLocatorReportsStartFailure(t *testing.T) {
+	ip := net.ParseIP("10.0.0.9")
+	loc := &discover.Locator{Disabled: true, Static: ip}
+
+	old := newClient
+	newClient = func(lan.ClientConfig) client { return &failClient{} }
+	t.Cleanup(func() { newClient = old })
+
+	cfg := Config{Client: lan.ClientConfig{}, Locator: loc,
+		IdleTimeout: 500 * time.Millisecond, Logf: t.Logf}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	_ = Run(ctx, cfg, &recorder{}, &SourceStats{})
+
+	// Start 失败不该把 IP 记成「成功」
+	if got := loc.Last(); got != nil {
+		t.Fatalf("Start 失败时不应记下 IP，Last()=%v", got)
+	}
+}
+
+type failClient struct{}
+
+func (f *failClient) Start(context.Context) error { return errors.New("connect: no route") }
+func (f *failClient) Close() error                { return nil }
