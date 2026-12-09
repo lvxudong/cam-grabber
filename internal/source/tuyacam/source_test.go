@@ -149,20 +149,25 @@ func (n *noBackoff) NextBackOff() time.Duration { return 10 * time.Millisecond }
 func (n *noBackoff) Reset()                     {}
 
 // 音频参数不对要丢弃并计数，视频不受影响。
+//
+// Run 在会话结束后会重连，所以脚本跑完就取消 ctx，
+// 否则统计会被后续会话累加。
 func TestBadAudioDropped(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
 	stubClient(t, func(_ context.Context, cc lan.ClientConfig) {
 		cc.OnAudio(&lan.AudioFrame{Timestamp: 1, SampleRate: 8000, Channels: 1, Samples: make([]byte, 512)})
 		cc.OnAudio(&lan.AudioFrame{Timestamp: 2, SampleRate: 16000, Channels: 2, Samples: make([]byte, 512)})
 		cc.OnVideo(&lan.VideoFrame{NAL: videoPayload(nalTypeIDR, true, 0x11), Timestamp: 1000})
 		cc.OnVideo(&lan.VideoFrame{NAL: videoPayload(3, true, 0x22), Timestamp: 1080})
 		cc.OnClosed(errors.New("done"))
+		cancel()
 	})
 
 	rec := &recorder{}
 	st := &SourceStats{}
 	cfg := Config{Client: lan.ClientConfig{}, IdleTimeout: time.Second, Logf: t.Logf}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
 	_ = Run(ctx, cfg, rec, st)
 
 	if st.AudioDropped.Load() != 2 {
