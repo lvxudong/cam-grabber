@@ -28,6 +28,9 @@ func stripStartCode(b []byte) []byte {
 	return b
 }
 
+// gapLost 是消费端按帧号算出的累计丢帧数，包级便于心跳打印。
+var gapLost int64
+
 func emit(h *hub, f *os.File, frames *int64, nal []byte, isHeader bool) {
 	nal = stripStartCode(nal)
 	pkt := make([]byte, 0, 4+len(nal))
@@ -109,7 +112,7 @@ func main() {
 	var frames int64
 	go func() {
 		for range time.Tick(5 * time.Second) {
-			log.Printf("帧 %d  客户端 %d", atomic.LoadInt64(&frames), h.count())
+			log.Printf("帧 %d  客户端 %d  丢帧 %d", atomic.LoadInt64(&frames), h.count(), atomic.LoadInt64(&gapLost))
 		}
 	}()
 
@@ -245,7 +248,6 @@ func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, 
 
 	var lastRead int64
 	var lastLost int64 // 会话层的丢帧计数，仅用于日志
-	var gapLost int64  // 消费端按帧号算出的丢帧数
 	// 丢帧检测放在消费端：丢帧可能发生在组装、重排缓冲，也可能发生在
 	// 接收队列满了被挤掉。最后这种情况在组装层看不到，只有拿到帧号才能发现。
 	gate := newFrameGate()
