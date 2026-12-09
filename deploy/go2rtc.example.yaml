@@ -1,0 +1,42 @@
+# go2rtc 配置示例：新版 haima-grabber 推流 → go2rtc 分发
+#
+# 关键点：
+#   1. 推流目标必须先声明成空源（`haima-src:` 后面不填），
+#      否则 go2rtc 会直接忽略 ANNOUNCE（手册 F1）
+#   2. 下游用的名字（haima / haima-sub）输出 H.264，
+#      HomeKit / Scrypted 那边不用改
+#   3. 摄像头推上来的是 HEVC + PCMA，未转码
+#   4. API 只监听 127.0.0.1 —— 这个 API 可以添加 exec: 源，
+#      开放到局域网等于把整台机器交出去
+
+log:
+  level: warn
+
+api:
+  listen: "127.0.0.1:1984"
+
+rtsp:
+  listen: ":18554"
+
+# 指定 ffmpeg 路径，不依赖 PATH（launchd 启动的进程没有 Homebrew 目录）
+ffmpeg:
+  bin: /opt/homebrew/bin/ffmpeg
+
+streams:
+  # 新版 haima-grabber 推 HEVC + PCMA 到这里
+  haima-src:
+
+  # H.264 1440p。
+  #
+  # 全程留在 GPU：-hwaccel_output_format videotoolbox_vld 让解码后的帧
+  # 不下载回内存，-vf scale_vt 让缩放也在 GPU 上做。
+  # 实测 -hwaccel videotoolbox 单独用是 6.9%，加这两项降到 3.4%。
+  # 注意格式名必须写 videotoolbox_vld，写 videotoolbox 会报
+  # "Unrecognised hwaccel output format"。
+  #
+  # -g 40    2 秒一个关键帧（20fps），客户端新接入等待更短
+  # -c:a aac MPEG-TS 装不了 PCMA；不显式转会换成 mp2，HomeKit 没声音
+  haima: "exec:/opt/homebrew/bin/ffmpeg -nostdin -loglevel error -probesize 500000 -analyzeduration 500000 -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld -rtsp_transport tcp -i rtsp://127.0.0.1:18554/haima-src -vf scale_vt=w=2560:h=1440 -c:v h264_videotoolbox -profile:v high -b:v 5M -maxrate 8M -bufsize 2M -g 40 -realtime 1 -prio_speed 1 -c:a aac -b:a 64k -ar 16000 -ac 1 -fflags +genpts -f mpegts -"
+
+  # H.264 720p。缩放在 GPU 上做，实测 16~18% → 3.5%
+  haima-sub: "exec:/opt/homebrew/bin/ffmpeg -nostdin -loglevel error -probesize 500000 -analyzeduration 500000 -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld -rtsp_transport tcp -i rtsp://127.0.0.1:18554/haima-src -vf scale_vt=w=1280:h=720 -c:v h264_videotoolbox -profile:v high -b:v 1M -maxrate 1500k -bufsize 2M -g 40 -realtime 1 -prio_speed 1 -c:a aac -b:a 48k -ar 16000 -ac 1 -fflags +genpts -f mpegts -"

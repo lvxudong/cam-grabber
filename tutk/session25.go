@@ -25,6 +25,7 @@ func NewSession25(conn net.Conn, sid []byte) *Session25 {
 	return &Session25{
 		Session16: NewSession16(conn, sid),
 		rb:        NewReorderBuffer(64),
+		frames:    make(chan RawFrame, 512),
 	}
 }
 
@@ -33,6 +34,11 @@ type Session25 struct {
 	*Session16
 
 	rb *ReorderBuffer
+
+	// frames 是重组好的帧。队列满时丢最旧的一帧，
+	// 丢帧由消费端按帧号发现——这里看不到「谁被丢了」。
+	frames       chan RawFrame
+	closedFrames atomic.Bool
 
 	seqSendCmd2 uint16
 	seqSendCnt  uint16
@@ -208,40 +214,40 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	s.waitAudio = false
 	s.waitBusy = false
 
-	if tailLen <= 0 || tailLen > len(s.waitData) {
+	if !validTailLen(tailLen) || tailLen > len(s.waitData) {
 		dumpf("BADTAIL ch=%02x frame=%d tailLen=%d total=%d", cmd[0], frameNo, tailLen, len(s.waitData))
+		s.badTail.Add(1)
 		s.waitData = s.waitData[:0]
 		return msgMediaLost
 	}
 
 	n := len(s.waitData) - tailLen
-	tail := bytes.Clone(s.waitData[n:])
-	data := bytes.Clone(s.waitData[:n])
-	// 帧尾第 2 字节的最低位是关键帧标志（IDR 是 50 00 01 00，P 是 50 00 00 00）
-	key := len(tail) > 2 && tail[2]&0x01 != 0
-	packetData := Frame{Info: tail, Data: data, FrameNo: frameNo, Key: key, Audio: audio}
-	dumpf("FR ch=%02x frame=%d n=%d tail=%x head=%x", cmd[0], frameNo, n, tail, data[:min(n, 16)])
+	rf := RawFrame{
+		Channel: cmd[0],
+		FrameNo: frameNo,
+		Tail:    bytes.Clone(s.waitData[n:]),
+		Data:    bytes.Clone(s.waitData[:n]),
+	}
+	dumpf("FR ch=%02x frame=%d n=%d tail=%x head=%x", cmd[0], frameNo, n, rf.Tail, rf.Data[:min(n, 16)])
 
-	if !audio && len(tail) > 0 && !knownCodec(tail[0]) {
+	if len(rf.Tail) > 0 && !knownCodec(rf.Tail[0]) {
 		s.badTail.Add(1)
 		if s.badTail.Load() == 1 {
 			log.Printf("帧尾首字节 0x%02x 不是已知编码类型，帧尾长度 %d 可能不对",
-				tail[0], tailLen)
+				rf.Tail[0], tailLen)
 		}
 	}
 
 	select {
-	case s.rawPkt <- packetData:
+	case s.frames <- rf:
 	default:
-		// 队列满，丢最旧的一帧保最新的。被丢的那帧可能是音频，
-		// 按它自己的帧尾首字节判断，别把音频的丢包算成视频的。
 		dumpf("QDROP frame=%d", frameNo)
 		select {
-		case <-s.rawPkt:
+		case <-s.frames:
 		default:
 		}
 		select {
-		case s.rawPkt <- packetData:
+		case s.frames <- rf:
 		default:
 		}
 	}

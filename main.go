@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lvxudong/haima-grabber/internal/gate"
+	"github.com/lvxudong/haima-grabber/internal/media"
 	"github.com/lvxudong/haima-grabber/tutk"
 )
 
@@ -250,7 +252,8 @@ func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, 
 	var lastLost int64 // 会话层的丢帧计数，仅用于日志
 	// 丢帧检测放在消费端：丢帧可能发生在组装、重排缓冲，也可能发生在
 	// 接收队列满了被挤掉。最后这种情况在组装层看不到，只有拿到帧号才能发现。
-	gate := newFrameGate()
+	g := gate.New()
+	var prevLost uint64
 	atomic.StoreInt64(&lastRead, time.Now().UnixNano())
 
 	// START 重发：摄像头对 START 不回 ACK，UDP 发送也几乎不报错，
@@ -292,24 +295,23 @@ func run(ctx context.Context, host, uid, user, pass string, h *hub, f *os.File, 
 	defer close(stop)
 
 	for {
-		fr, err := c.ReadPacket()
+		fr, err := c.ReadFrame()
 		if err != nil {
 			return err
 		}
-		hdr, payload := fr.Info, fr.Data
+		payload := fr.Data
 		if len(payload) < 5 {
 			continue
 		}
-		// FRAMEINFO 共 24 字节，第 0 字节是编码类型（0x50 = HEVC）。
-		// 这里不看起始码：合法的 3 字节起始码 00 00 01 会被误判。
-		if len(hdr) < 1 || hdr[0] != tutk.CodecH265 {
+		if fr.Kind != media.Video || fr.Codec != tutk.CodecH265 {
 			continue
 		}
 
-		if accept, lost := gate.check(fr); !accept {
-			if lost > 0 {
+		if !g.Video(fr.FrameNo, fr.Key) {
+			if lost := g.Lost - prevLost; lost > 0 {
+				prevLost = g.Lost
 				log.Printf("视频帧号跳变，丢 %d 帧，等待关键帧", lost)
-				atomic.AddInt64(&gapLost, lost)
+				atomic.AddInt64(&gapLost, int64(lost))
 			}
 			continue
 		}

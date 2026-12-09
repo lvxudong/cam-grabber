@@ -1,0 +1,149 @@
+// haima-grabber：常驻持有摄像头会话，把 H.265 + PCMA/16000 以 RTSP 推给 go2rtc。
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/lvxudong/haima-grabber/internal/camera"
+	"github.com/lvxudong/haima-grabber/internal/media"
+	"github.com/lvxudong/haima-grabber/internal/publish"
+	"github.com/lvxudong/haima-grabber/internal/record"
+	"github.com/lvxudong/haima-grabber/internal/timeline"
+	"github.com/lvxudong/haima-grabber/tutk"
+)
+
+func main() {
+	host := flag.String("host", "", "摄像头 IP（必填；请在路由器上做 DHCP 地址保留）")
+	user := flag.String("user", "admin", "TUTK 账号")
+	pub := flag.String("publish", "rtsp://127.0.0.1:8554/haima?timeout=120", "推流地址")
+	audio := flag.Bool("audio", true, "推送音频轨（PCMA/16000）")
+	rec := flag.String("record-frames", "", "同时把帧录到文件（排障用）")
+	statsEvery := flag.Duration("stats-interval", 60*time.Second, "统计打印间隔；排查时可临时调成 10s")
+	flag.Parse()
+
+	uid, pass := os.Getenv("HAIMA_UID"), os.Getenv("HAIMA_PASS")
+	if *host == "" || uid == "" || pass == "" {
+		log.Fatal("需要 --host，以及环境变量 HAIMA_UID / HAIMA_PASS")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	r := &publish.Runner{URL: *pub, Clock: &timeline.Clock{}, Logf: log.Printf}
+	if *audio {
+		r.AudioRate = 16000
+	}
+	var sink camera.Sink = r
+	if *rec != "" {
+		rs, err := newRecordingSink(*rec, r)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer rs.Close()
+		sink = rs
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); _ = r.Run(ctx) }()
+
+	stats := &camera.Stats{}
+	go logStats(ctx, stats, r, *statsEvery)
+
+	dial := func(ctx context.Context) (camera.Conn, error) {
+		c, err := tutk.Dial(*host, uid, *user, pass)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("已连接 %s %s", c.Protocol(), c.Version())
+		return c, nil
+	}
+	err := camera.Run(ctx, dial, sink, camera.Options{}, stats)
+	wg.Wait()
+	if err != nil && !errors.Is(err, context.Canceled) {
+		log.Fatal(err)
+	}
+	log.Print("退出")
+}
+
+// logStats 周期性打印统计。
+//
+// 每一项都是「本周期新增(累计)」，比如 video_lost=+0(3) 表示这一周期没有
+// 新丢帧，但开机以来累计丢了 3 帧。只看累计值分不清「刚刚出事」和
+// 「几小时前出过一次」。
+func logStats(ctx context.Context, st *camera.Stats, r *publish.Runner, every time.Duration) {
+	if every <= 0 {
+		every = 60 * time.Second
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+
+	type vec struct{ sessions, lost, dup, skipped, opens, dropped uint64 }
+	prev := vec{}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			cur := vec{
+				st.Sessions.Load(), st.VideoLost.Load(), st.VideoDup.Load(),
+				st.VideoSkipped.Load(), r.Opens.Load(), r.Dropped.Load(),
+			}
+			log.Printf("stats: sessions=%+d(%d) video_lost=%+d(%d) dup=%+d(%d) skipped=%+d(%d) publish_opens=%+d(%d) queue_dropped=%+d(%d)",
+				cur.sessions-prev.sessions, cur.sessions,
+				cur.lost-prev.lost, cur.lost,
+				cur.dup-prev.dup, cur.dup,
+				cur.skipped-prev.skipped, cur.skipped,
+				cur.opens-prev.opens, cur.opens,
+				cur.dropped-prev.dropped, cur.dropped)
+			prev = cur
+		}
+	}
+}
+
+// recordingSink 在转发前把帧录到文件。
+type recordingSink struct {
+	next camera.Sink
+	f    *os.File
+	mu   sync.Mutex
+	w    *record.Writer
+}
+
+func newRecordingSink(path string, next camera.Sink) (*recordingSink, error) {
+	f, err := os.Create(path)
+	if err != nil {
+		return nil, err
+	}
+	w, err := record.NewWriter(f)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &recordingSink{next: next, f: f, w: w}, nil
+}
+
+func (s *recordingSink) SessionStart() { s.next.SessionStart() }
+
+func (s *recordingSink) Push(fr media.Frame) {
+	s.mu.Lock()
+	if err := s.w.Write(fr, time.Now()); err != nil {
+		log.Printf("record: %v", err)
+	}
+	s.mu.Unlock()
+	s.next.Push(fr)
+}
+
+func (s *recordingSink) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.w.Flush()
+	_ = s.f.Close()
+}
