@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.haima.grabber</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/haima-grabber</string>
+        <string>--host</string>
+        <string>192.168.1.50</string>
+        <string>--publish</string>
+        <string>rtsp://127.0.0.1:8554/haima-src?timeout=120</string>
+    </array>
+
+    <!-- 凭据只从环境变量读，不放在命令行，避免出现在 ps 输出里 -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HAIMA_UID</key>
+        <string>REPLACE_ME</string>
+        <key>HAIMA_PASS</key>
+        <string>REPLACE_ME</string>
+    </dict>
+
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>10</integer>
+
+    <key>StandardOutPath</key>
+    <string>/usr/local/var/log/haima-grabber.log</string>
+    <key>StandardErrorPath</key>
+    <string>/usr/local/var/log/haima-grabber.err</string>
+</dict>
+</plist>

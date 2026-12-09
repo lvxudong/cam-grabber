@@ -1,0 +1,27 @@
+# go2rtc 配置示例：新版 haima-grabber 推流 → go2rtc 分发
+#
+# 关键点：
+#   1. 推流目标必须先声明成空源（`haima-src:` 后面不填），
+#      否则 go2rtc 会直接忽略 ANNOUNCE（手册 F1）
+#   2. 下游用的名字（haima / haima-sub）保持 H.264，
+#      这样 Scrypted / HomeKit 那边不用改
+#   3. 摄像头推上来的是 HEVC + PCMA，未转码
+
+log:
+  level: warn
+
+api:
+  listen: ":1984"
+
+rtsp:
+  listen: ":18554"
+
+streams:
+  # 新版 haima-grabber 推 HEVC + PCMA 到这里
+  haima-src:
+
+  # H.264 1440p，给 HomeKit / Scrypted
+  haima: "exec:/Users/lvxudong/working/GWF/venv-scapy/lib/python3.13/site-packages/imageio_ffmpeg/binaries/ffmpeg-macos-aarch64-v9.0 -nostdin -loglevel error -probesize 500000 -analyzeduration 500000 -hwaccel videotoolbox -rtsp_transport tcp -i rtsp://127.0.0.1:18554/haima-src -c:v h264_videotoolbox -profile:v high -b:v 5M -maxrate 8M -bufsize 2M -g 80 -realtime 1 -prio_speed 1 -fflags +genpts -f mpegts -"
+
+  # H.264 720p
+  haima-sub: "exec:/Users/lvxudong/working/GWF/venv-scapy/lib/python3.13/site-packages/imageio_ffmpeg/binaries/ffmpeg-macos-aarch64-v9.0 -nostdin -loglevel error -probesize 500000 -analyzeduration 500000 -hwaccel videotoolbox -rtsp_transport tcp -i rtsp://127.0.0.1:18554/haima-src -vf scale=1280:720 -c:v h264_videotoolbox -profile:v high -b:v 1M -maxrate 1500k -bufsize 2M -g 80 -realtime 1 -prio_speed 1 -fflags +genpts -f mpegts -"
