@@ -134,6 +134,9 @@ type VideoFrame struct {
 	Height    int
 	FPS       int
 	Timestamp uint64
+	// LongForm 表示时间戳来自长格式子头。两种格式的时间戳单位可能不同，
+	// 换算成毫秒时必须能区分。
+	LongForm bool
 	// NAL is an RTP payload, whole as the monitor sent it: parameter sets
 	// arrive complete and slices arrive already fragmented as FU-A.
 	NAL []byte
@@ -142,7 +145,9 @@ type VideoFrame struct {
 // AudioFrame is one decoded unit of the monitor's audio stream.
 type AudioFrame struct {
 	Timestamp uint64
-	Codec     int
+	// LongForm 表示时间戳来自长格式子头，含义同 VideoFrame.LongForm。
+	LongForm bool
+	Codec    int
 	// SampleRate is 0 when the header names an index this does not know.
 	SampleRate int
 	Channels   int
@@ -171,6 +176,9 @@ func sampleRate(index uint16) int {
 // short form those bytes are payload and read as nonsense. Reading only the
 // long form leaves every short-form message looking like a gigabyte unit,
 // which is most of the picture data on this hardware.
+// lastSubRaw 保存最近一次解析出的子头原始字节，只给调试输出用。
+var lastSubRaw string
+
 func mediaPayload(msg []byte) (cmd uint32, ts uint64, long bool, payload []byte, ok bool) {
 	if len(msg) < mediaHeaderLen+shortSubHeaderLen {
 		return 0, 0, false, nil, false
@@ -181,11 +189,13 @@ func mediaPayload(msg []byte) (cmd uint32, ts uint64, long bool, payload []byte,
 	if len(sub) >= subHeaderLen {
 		length := int(binary.LittleEndian.Uint32(sub[:4]))
 		if length >= subHeaderOverhead && length-subHeaderOverhead == len(sub)-subHeaderLen {
+			lastSubRaw = hex.EncodeToString(sub[:subHeaderLen])
 			return cmd, binary.LittleEndian.Uint64(sub[4:12]), true, sub[subHeaderLen:], true
 		}
 	}
 
 	// Short form: a 4-byte clock and the flags, then the payload.
+	lastSubRaw = hex.EncodeToString(sub[:shortSubHeaderLen])
 	payload = sub[shortSubHeaderLen:]
 	if len(payload) == 0 {
 		return 0, 0, false, nil, false
@@ -194,12 +204,13 @@ func mediaPayload(msg []byte) (cmd uint32, ts uint64, long bool, payload []byte,
 }
 
 // parseVideo turns a decrypted video message into a frame.
-func parseVideo(msg []byte, ts uint64, payload []byte) *VideoFrame {
+func parseVideo(msg []byte, ts uint64, long bool, payload []byte) *VideoFrame {
 	return &VideoFrame{
 		Width:     int(binary.LittleEndian.Uint16(msg[26:28])),
 		Height:    int(binary.LittleEndian.Uint16(msg[28:30])),
 		FPS:       int(msg[30]),
 		Timestamp: ts,
+		LongForm:  long,
 		NAL:       payload,
 	}
 }
@@ -207,9 +218,10 @@ func parseVideo(msg []byte, ts uint64, payload []byte) *VideoFrame {
 // parseAudio turns a decrypted audio message into a frame. The description
 // mirrors the video one: codec first, then the rate index and channel count in
 // the fields video uses for width and fps.
-func parseAudio(msg []byte, ts uint64, payload []byte) *AudioFrame {
+func parseAudio(msg []byte, ts uint64, long bool, payload []byte) *AudioFrame {
 	return &AudioFrame{
 		Timestamp:  ts,
+		LongForm:   long,
 		Codec:      int(msg[descOffset]),
 		SampleRate: sampleRate(binary.LittleEndian.Uint16(msg[descOffset+2 : descOffset+4])),
 		Channels:   int(msg[descOffset+6]),

@@ -504,7 +504,7 @@ func (c *Client) consume(ctx context.Context, r mediaReader, aesKey []byte) erro
 			atomic.AddInt64(&openErr, 1)
 			continue
 		}
-		cmd, ts, _, payload, ok := mediaPayload(msg)
+		cmd, ts, long, payload, ok := mediaPayload(msg)
 		if !ok {
 			atomic.AddInt64(&badLayout, 1)
 			continue
@@ -513,11 +513,15 @@ func (c *Client) consume(ctx context.Context, r mediaReader, aesKey []byte) erro
 		switch cmd {
 		case CmdMediaVideo:
 			if c.cfg.OnVideo != nil {
-				c.cfg.OnVideo(parseVideo(msg, ts, payload))
+				vf := parseVideo(msg, ts, long, payload)
+				dumpVideo(vf)
+				c.cfg.OnVideo(vf)
 			}
 		case CmdMediaAudio:
 			if c.cfg.OnAudio != nil {
-				c.cfg.OnAudio(parseAudio(msg, ts, payload))
+				af := parseAudio(msg, ts, long, payload)
+				dumpAudio(af)
+				c.cfg.OnAudio(af)
 			}
 		}
 	}
