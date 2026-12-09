@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"log"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -40,6 +41,10 @@ type Session25 struct {
 	frames       chan RawFrame
 	closedFrames atomic.Bool
 
+	// sendMu 保护 seqSendCmd1/2 的分配。START 重发和 ACK 计数包会从
+	// 不同协程同时进来，共享这两个计数器。
+	sendMu sync.Mutex
+
 	seqSendCmd2 uint16
 	seqSendCnt  uint16
 
@@ -64,6 +69,8 @@ func (s *Session25) SendIOCtrl(ctrlType uint32, ctrlData []byte) []byte {
 
 	cmd := msg[msgHhrSize:]
 	copy(cmd, "\x00\x70\x0b\x00")
+
+	s.sendMu.Lock()
 	binary.LittleEndian.PutUint16(cmd[4:], s.seqSendCmd1)
 	s.seqSendCmd1++
 
@@ -83,6 +90,7 @@ func (s *Session25) SendIOCtrl(ctrlType uint32, ctrlData []byte) []byte {
 	binary.LittleEndian.PutUint16(cmd[10:], s.seqSendCmd2)
 	binary.LittleEndian.PutUint16(cmd[20:], s.seqSendCmd2)
 	s.seqSendCmd2++
+	s.sendMu.Unlock()
 
 	data := cmd[28:]
 	binary.LittleEndian.PutUint32(data, ctrlType)
@@ -267,6 +275,7 @@ func (s *Session25) msgAckCounters() []byte {
 	cmd := msg[msgHhrSize:]
 	copy(cmd, "\x09\x00\x0b\x00")
 
+	s.sendMu.Lock()
 	binary.LittleEndian.PutUint16(cmd[4:], s.seqSendCmd1)
 	s.seqSendCmd1++
 
@@ -278,6 +287,7 @@ func (s *Session25) msgAckCounters() []byte {
 
 	binary.LittleEndian.PutUint16(cmd[18:], s.seqSendCnt)
 	s.seqSendCnt++
+	s.sendMu.Unlock()
 	binary.LittleEndian.PutUint16(cmd[20:], uint16(time.Now().UnixMilli()))
 	return msg
 }

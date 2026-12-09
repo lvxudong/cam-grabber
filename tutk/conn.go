@@ -217,6 +217,11 @@ func (c *Conn) ReadCommand() (ctrlType uint32, ctrlData []byte, err error) {
 // START 序列用的就是它：摄像头收到命令后会开始推流，但不回 ACK，
 // 用 WriteCommand 会白等 5 秒然后报错。
 func (c *Conn) SendCommand(ctrlType uint32, ctrlData []byte) error {
+	// 和 WriteCommand 共用一把锁：两条路径都会分配 cmd1 序号，
+	// 交错的话序号顺序和实际发包顺序会对不上。
+	c.cmdSerMu.Lock()
+	defer c.cmdSerMu.Unlock()
+
 	buf := c.session.SendIOCtrl(ctrlType, ctrlData)
 	return c.session.SessionWrite(0, buf)
 }

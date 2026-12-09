@@ -30,6 +30,8 @@ func main() {
 	audio := flag.Bool("audio", true, "推送音频轨（L16/16000）")
 	rec := flag.String("record-frames", "", "同时把帧录到文件（排障用）")
 	statsEvery := flag.Duration("stats-interval", 60*time.Second, "统计打印间隔；排查时可临时调成 10s")
+	distinctIV := flag.Bool("distinct-candidate-iv", true,
+		"candidate 帧用独立的 AES-GCM IV；固件不接受时用这个开关关掉")
 	flag.Parse()
 
 	localKey := os.Getenv("QBB_LOCAL_KEY")
@@ -71,6 +73,9 @@ func main() {
 			UID:      uid,
 			IP:       *ip,
 			Clarity:  uint32(*clarity),
+			// 默认开启：offer 和 candidate 用同一个 IV 违反 AES-GCM 的
+			// nonce 唯一性要求。已在目标摄像头上验证过固件接受。
+			DistinctCandidateIV: *distinctIV,
 		},
 		Logf: log.Printf,
 	}
