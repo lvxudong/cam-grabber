@@ -31,6 +31,10 @@ type Clock struct {
 	outBase   time.Duration
 	devBase   int64
 	alignWall time.Time // 上次对齐时的墙钟时间
+
+	// Aligns 是累计重新对齐的次数。稳态流下应该只有 1 次（首帧建基准），
+	// 每 2 秒涨一次说明跳变检测的基准又搞错了。
+	Aligns uint64
 }
 
 // NewSession 在摄像头会话重新开始时调用。下一次 Map 会重新对齐，
@@ -72,6 +76,7 @@ func (c *Clock) Map(devTS uint32, now time.Time) time.Duration {
 
 // align 按墙钟把输出时间轴往前推，并把设备时间的基准点挪到当前。
 func (c *Clock) align(now time.Time) {
+	c.Aligns++
 	if !c.lastWall.IsZero() {
 		// 断开多久，输出时间轴上就空多久
 		c.outBase = c.lastOut + now.Sub(c.lastWall)

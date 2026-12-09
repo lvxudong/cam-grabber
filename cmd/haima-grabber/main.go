@@ -26,6 +26,7 @@ func main() {
 	pub := flag.String("publish", "rtsp://127.0.0.1:8554/haima?timeout=120", "推流地址")
 	audio := flag.Bool("audio", true, "推送音频轨（PCMA/16000）")
 	rec := flag.String("record-frames", "", "同时把帧录到文件（排障用）")
+	statsEvery := flag.Duration("stats-interval", 60*time.Second, "统计打印间隔；排查时可临时调成 10s")
 	flag.Parse()
 
 	uid, pass := os.Getenv("HAIMA_UID"), os.Getenv("HAIMA_PASS")
@@ -55,7 +56,7 @@ func main() {
 	go func() { defer wg.Done(); _ = r.Run(ctx) }()
 
 	stats := &camera.Stats{}
-	go logStats(ctx, stats, r)
+	go logStats(ctx, stats, r, *statsEvery)
 
 	dial := func(ctx context.Context) (camera.Conn, error) {
 		c, err := tutk.Dial(*host, uid, *user, pass)
@@ -73,17 +74,37 @@ func main() {
 	log.Print("退出")
 }
 
-func logStats(ctx context.Context, st *camera.Stats, r *publish.Runner) {
-	t := time.NewTicker(60 * time.Second)
+// logStats 周期性打印统计。
+//
+// 每一项都是「本周期新增(累计)」，比如 video_lost=+0(3) 表示这一周期没有
+// 新丢帧，但开机以来累计丢了 3 帧。只看累计值分不清「刚刚出事」和
+// 「几小时前出过一次」。
+func logStats(ctx context.Context, st *camera.Stats, r *publish.Runner, every time.Duration) {
+	if every <= 0 {
+		every = 60 * time.Second
+	}
+	t := time.NewTicker(every)
 	defer t.Stop()
+
+	type vec struct{ sessions, lost, dup, skipped, opens, dropped uint64 }
+	prev := vec{}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			log.Printf("stats: sessions=%d video_lost=%d dup=%d skipped=%d publish_opens=%d queue_dropped=%d",
-				st.Sessions.Load(), st.VideoLost.Load(), st.VideoDup.Load(), st.VideoSkipped.Load(),
-				r.Opens.Load(), r.Dropped.Load())
+			cur := vec{
+				st.Sessions.Load(), st.VideoLost.Load(), st.VideoDup.Load(),
+				st.VideoSkipped.Load(), r.Opens.Load(), r.Dropped.Load(),
+			}
+			log.Printf("stats: sessions=%+d(%d) video_lost=%+d(%d) dup=%+d(%d) skipped=%+d(%d) publish_opens=%+d(%d) queue_dropped=%+d(%d)",
+				cur.sessions-prev.sessions, cur.sessions,
+				cur.lost-prev.lost, cur.lost,
+				cur.dup-prev.dup, cur.dup,
+				cur.skipped-prev.skipped, cur.skipped,
+				cur.opens-prev.opens, cur.opens,
+				cur.dropped-prev.dropped, cur.dropped)
+			prev = cur
 		}
 	}
 }

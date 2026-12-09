@@ -1,6 +1,9 @@
 package timeline
 
 import (
+	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -159,5 +162,82 @@ func TestNoFalseJumpOnSteadyStream(t *testing.T) {
 			t.Fatalf("第 %d 帧输出未递增：%v -> %v", i, prev, got)
 		}
 		prev = got
+	}
+}
+
+// 抖动测试：用真实抓包里的帧间隔（44ms 和 55ms 两个峰，标准差 6.35ms），
+// 并让墙钟和设备时间各自独立抖动。
+//
+// 旧实现拿「自上次对齐的设备推进」比「距上一帧的墙钟间隔」，
+// 在这个用例下每两秒误判一次跳变；稳态完全同步的用例反而测不出来。
+func TestJitterNoFalseJump(t *testing.T) {
+	c := &Clock{}
+
+	// 从 /tmp/haima-sample1.log 里统计出来的真实间隔序列（毫秒，循环使用）
+	steps := []int64{44, 55, 44, 55, 45, 54, 44, 56, 46, 53}
+	// 墙钟抖动：帧到达时间比设备时间戳略有抖动
+	skew := []time.Duration{0, 2 * time.Millisecond, -1 * time.Millisecond, 1 * time.Millisecond}
+
+	var dev int64 = 1000
+	base := dev // 首帧建立基准，输出从 0 开始
+	var busy time.Duration
+	for i := 0; i < 1400; i++ { // 约 70 秒
+		step := steps[i%len(steps)]
+		dev += step
+		busy += time.Duration(step) * time.Millisecond
+		now := t0.Add(busy + skew[i%len(skew)])
+
+		got := c.Map(uint32(dev), now)
+		if i == 0 {
+			base = dev // 首帧建立基准，输出 0
+		}
+		want := time.Duration(dev-base) * time.Millisecond
+		// 允许毫秒级误差（设备时间戳本身是毫秒精度），但不允许整段跳变
+		if d := got - want; d > 5*time.Millisecond || d < -5*time.Millisecond {
+			t.Fatalf("第 %d 帧偏离 %v（期望 %v，得到 %v），发生了误对齐", i, d, want, got)
+		}
+	}
+}
+
+// 回放真实抓包：把 issue #2 里 300 帧的到达时间和设备时间戳原样喂进来。
+//
+// 断言两件事：输出严格递增（不倒退），以及重新对齐的次数很少。
+// 旧实现每两秒就对齐一次，这个用例会直接暴露。
+func TestReplayRealCapture(t *testing.T) {
+	raw, err := os.ReadFile("testdata/capture.txt")
+	if err != nil {
+		t.Fatalf("读取 fixture: %v", err)
+	}
+
+	c := &Clock{}
+	var prev time.Duration
+	var first = true
+	frames := 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		var arrUS int64
+		var devMS int64
+		if _, err := fmt.Sscanf(line, "%d %d", &arrUS, &devMS); err != nil {
+			t.Fatalf("解析 %q: %v", line, err)
+		}
+		now := t0.Add(time.Duration(arrUS) * time.Microsecond)
+		got := c.Map(uint32(devMS), now)
+		if !first && got < prev {
+			t.Fatalf("第 %d 帧输出倒退：%v -> %v", frames, prev, got)
+		}
+		prev = got
+		first = false
+		frames++
+	}
+
+	if frames < 200 {
+		t.Fatalf("fixture 只有 %d 帧", frames)
+	}
+	// 300 帧约 15 秒，正常只该在首帧对齐一次
+	if c.Aligns > 3 {
+		t.Fatalf("300 帧内重新对齐了 %d 次，跳变检测在误判", c.Aligns)
 	}
 }

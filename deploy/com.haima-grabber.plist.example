@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!--
+  用法：
+    1. 复制到 ~/Library/LaunchAgents/，改掉下面的路径和凭据
+    2. chmod 600（文件里有凭据）
+    3. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.haima.grabber.plist
+
+  推流地址里的端口要和 go2rtc 配置里的 rtsp.listen 一致（示例用 18554）。
+-->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -11,10 +19,10 @@
         <string>--host</string>
         <string>192.168.1.50</string>
         <string>--publish</string>
-        <string>rtsp://127.0.0.1:8554/haima-src?timeout=120</string>
+        <string>rtsp://127.0.0.1:18554/haima-src?timeout=120</string>
     </array>
 
-    <!-- 凭据只从环境变量读，不放在命令行，避免出现在 ps 输出里 -->
+    <!-- 凭据只从环境变量读，不放命令行，避免出现在 ps 输出里 -->
     <key>EnvironmentVariables</key>
     <dict>
         <key>HAIMA_UID</key>
