@@ -7,7 +7,7 @@
 //
 //	QBB_MEDIA_DUMP=/tmp/q.log \
 //	QBB_DEV_ID=... QBB_LOCAL_KEY=... QBB_PASSWORD=... QBB_UID=... \
-//	qbbdump --ip 10.175.0.82 --clarity 8 --seconds 60
+//	qbbdump --ip <摄像头 IP> --clarity 8 --seconds 60
 package main
 
 import (
