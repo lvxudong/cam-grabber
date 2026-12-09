@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  用法：
+    1. 复制到 ~/Library/LaunchAgents/，改掉下面的路径和凭据
+    2. chmod 600（文件里有凭据）
+    3. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.qbb-grabber.plist
+
+  推流地址里的端口要和 go2rtc 配置里的 rtsp.listen 一致（示例用 18554）。
+  UID 必填：2026-12 之后的固件会校验它。
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.qbb-grabber</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/qbb-grabber</string>
+        <string>--ip</string>
+        <string>192.168.1.51</string>
+        <string>--dev-id</string>
+        <string>REPLACE_ME</string>
+        <string>--clarity</string>
+        <string>8</string>
+        <string>--publish</string>
+        <string>rtsp://127.0.0.1:18554/qbb-src?timeout=120</string>
+    </array>
+
+    <!-- 凭据只从环境变量读，不放命令行，避免出现在 ps 输出里 -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>QBB_LOCAL_KEY</key>
+        <string>REPLACE_ME</string>
+        <key>QBB_PASSWORD</key>
+        <string>REPLACE_ME</string>
+        <key>QBB_UID</key>
+        <string>REPLACE_ME</string>
+    </dict>
+
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>10</integer>
+
+    <key>StandardOutPath</key>
+    <string>/usr/local/var/log/qbb-grabber.log</string>
+    <key>StandardErrorPath</key>
+    <string>/usr/local/var/log/qbb-grabber.err</string>
+</dict>
+</plist>
