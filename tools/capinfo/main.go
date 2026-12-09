@@ -15,8 +15,8 @@ import (
 	"os"
 	"sort"
 
-	"github.com/lvxudong/haima-grabber/internal/media"
-	"github.com/lvxudong/haima-grabber/internal/record"
+	"github.com/lvxudong/cam-grabber/internal/media"
+	"github.com/lvxudong/cam-grabber/internal/record"
 )
 
 func main() {

@@ -21,8 +21,9 @@ import (
 	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
 
-	"github.com/lvxudong/haima-grabber/internal/media"
+	"github.com/lvxudong/cam-grabber/internal/media"
 )
 
 type recordingHandler struct {
@@ -224,4 +225,95 @@ func mkVideo(frameNo uint32, key bool) media.Frame {
 		au = realKeyAU()
 	}
 	return media.Frame{Kind: media.Video, Codec: 0x50, Key: key, FrameNo: frameNo, DevTS: frameNo * 50, Data: au}
+}
+
+// LPCM 的 SDP 和分片行为。
+//
+// 手工验证过的细节（gortsplib v5.7.1）：
+//   - rtpmap 是 L16/16000/1，结尾带声道数（G.711 单声道时不带）
+//   - rtplpcm.Encoder 遇到超过 1450 字节的数据会分成多个包，
+//     每个包的时间戳按「已打包字节数 ÷ 2」递增
+func publishAudioL16() AudioSpec { return AudioSpec{Codec: media.CodecL16, Rate: 16000, Channels: 1} }
+
+func TestPublishL16(t *testing.T) {
+	// 一、SDP 里的 rtpmap
+	af := &format.LPCM{PayloadTyp: 97, BitDepth: 16, SampleRate: 16000, ChannelCount: 1}
+	enc, err := af.CreateEncoder()
+	if err != nil {
+		t.Fatalf("建 L16 编码器: %v", err)
+	}
+
+	// 二、3200 字节（100ms 的 16kHz 单声道）应该分成 3 个包
+	const payload = 3200
+	pkts, err := enc.Encode(make([]byte, payload))
+	if err != nil {
+		t.Fatalf("编码: %v", err)
+	}
+	if len(pkts) != 3 {
+		t.Fatalf("3200 字节应分成 3 个包，得到 %d", len(pkts))
+	}
+
+	// 三、时间戳按「字节数 ÷ 2」递增：每包最多 1450 字节 → 725 个采样
+	var total int
+	for i, p := range pkts {
+		if i == 0 {
+			if p.Timestamp != 0 {
+				t.Fatalf("第一个包时间戳应为 0，得到 %d", p.Timestamp)
+			}
+		} else {
+			prev := len(pkts[i-1].Payload)
+			if got, want := int(p.Timestamp-pkts[i-1].Timestamp), prev/2; got != want {
+				t.Fatalf("第 %d 个包的时间戳步长应为 %d，得到 %d", i, want, got)
+			}
+		}
+		if i < len(pkts)-1 {
+			total += len(p.Payload)
+		}
+	}
+	if total != 2900 {
+		t.Fatalf("前两个包应共 2900 字节，得到 %d", total)
+	}
+}
+
+// SDP 里音频应该是 L16/16000/1。
+func TestPublishL16SDP(t *testing.T) {
+	_, h, url := startServer(t)
+
+	r := &Runner{URL: url, Logf: t.Logf,
+		Audio: publishAudioL16()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); _ = r.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	r.Push(mkVideo(1, true))
+	waitFor(t, "建流", func() bool { a, _ := h.counts(); return a == 1 })
+
+	d := h.desc()
+	if d == nil {
+		t.Fatal("没拿到 SDP")
+	}
+	var found bool
+	for _, m := range d.Medias {
+		if m.Type != description.MediaTypeAudio {
+			continue
+		}
+		f := m.Formats[0]
+		found = true
+		if f.PayloadType() != 97 {
+			t.Fatalf("音频载荷类型应为 97，得到 %d", f.PayloadType())
+		}
+		// LPCM 会走 format.LPCM
+		if _, ok := f.(*format.LPCM); !ok {
+			t.Fatalf("音频格式应为 LPCM，得到 %T", f)
+		}
+		lp := f.(*format.LPCM)
+		if lp.SampleRate != 16000 || lp.ChannelCount != 1 || lp.BitDepth != 16 {
+			t.Fatalf("L16 参数不对：%d Hz %d 声道 %d 位", lp.SampleRate, lp.ChannelCount, lp.BitDepth)
+		}
+	}
+	if !found {
+		t.Fatal("SDP 里没有音频轨")
+	}
 }

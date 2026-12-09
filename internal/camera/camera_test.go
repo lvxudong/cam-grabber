@@ -9,7 +9,7 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 
-	"github.com/lvxudong/haima-grabber/internal/media"
+	"github.com/lvxudong/cam-grabber/internal/media"
 )
 
 type fakeConn struct {

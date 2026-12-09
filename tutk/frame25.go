@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/lvxudong/haima-grabber/internal/media"
+	"github.com/lvxudong/cam-grabber/internal/media"
 )
 
 // RawFrame 是会话层重组完的一帧：载荷和帧尾分开，帧尾还没解析。
@@ -70,7 +70,7 @@ func (rf RawFrame) ToFrame() (media.Frame, error) {
 
 	return media.Frame{
 		Kind:    kind,
-		Codec:   ti.Codec,
+		Codec:   media.Codec(ti.Codec),
 		Key:     kind == media.Video && ti.Flags&0x01 != 0,
 		FrameNo: rf.FrameNo,
 		DevTS:   ti.TS,

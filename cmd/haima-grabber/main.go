@@ -12,12 +12,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lvxudong/haima-grabber/internal/camera"
-	"github.com/lvxudong/haima-grabber/internal/media"
-	"github.com/lvxudong/haima-grabber/internal/publish"
-	"github.com/lvxudong/haima-grabber/internal/record"
-	"github.com/lvxudong/haima-grabber/internal/timeline"
-	"github.com/lvxudong/haima-grabber/tutk"
+	"github.com/lvxudong/cam-grabber/internal/camera"
+	"github.com/lvxudong/cam-grabber/internal/media"
+	"github.com/lvxudong/cam-grabber/internal/publish"
+	"github.com/lvxudong/cam-grabber/internal/record"
+	"github.com/lvxudong/cam-grabber/internal/timeline"
+	"github.com/lvxudong/cam-grabber/tutk"
 )
 
 func main() {
@@ -39,7 +39,7 @@ func main() {
 
 	r := &publish.Runner{URL: *pub, Clock: &timeline.Clock{}, Logf: log.Printf}
 	if *audio {
-		r.AudioRate = 16000
+		r.Audio = publish.AudioSpec{Codec: media.CodecPCMA, Rate: 16000, Channels: 1}
 	}
 	var sink camera.Sink = r
 	if *rec != "" {

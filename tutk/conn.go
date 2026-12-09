@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/lvxudong/haima-grabber/slogx"
+	"github.com/lvxudong/cam-grabber/slogx"
 )
 
 // tutkLogger matches the log vocabulary used during issue #167 field testing
