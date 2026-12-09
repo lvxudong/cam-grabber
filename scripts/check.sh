@@ -19,6 +19,25 @@ if [ -n "$untracked" ]; then
     exit 1
 fi
 
+# 编译产物的可执行位会跟着提交进来；大文件会把仓库撑爆。
+# 只允许这两个脚本是可执行的。
+execed=$(git ls-files -s | awk '$1=="100755" {print $4}' | grep -v -E '^(scripts/check\.sh|tools/e2e/run\.sh)$' || true)
+if [ -n "$execed" ]; then
+    echo "以下文件带可执行位，不应该提交："
+    echo "$execed"
+    exit 1
+fi
+
+big=$(git ls-files -s | awk '{print $4}' | while read f; do
+    s=$(git cat-file -s ":$f" 2>/dev/null || echo 0)
+    if [ "$s" -gt 1048576 ]; then echo "$f ($((s/1024/1024))MB)"; fi
+done || true)
+if [ -n "$big" ]; then
+    echo "以下文件超过 1MB，不应该提交："
+    echo "$big"
+    exit 1
+fi
+
 test -z "$(gofmt -l .)" || { gofmt -l .; echo "gofmt 未通过"; exit 1; }
 go vet ./...
 go test -race -count=2 -timeout 120s ./...

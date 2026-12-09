@@ -2,3 +2,7 @@ qbb-grabber
 /haima-grabber
 *.exe
 .DS_Store
+
+# 编译产物
+/replay
+/replay-*
