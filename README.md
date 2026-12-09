@@ -111,3 +111,17 @@ ffmpeg -rtsp_transport tcp -i rtsp://127.0.0.1:18554/haima-src -c copy -t 30 cla
 ffmpeg -i clap.mkv -vf "select='between(t,12,14)',showinfo" -f null -   # 定位合掌帧
 ffmpeg -i clap.mkv -af "atrim=12:14,astats=metadata=1:reset=1,ametadata=print" -f null -  # 找峰值
 ```
+
+## A3 的判定标准
+
+「18fps 不是 20fps」不是缺陷。这个摄像头会在低光照下自动降帧，实测录制文件里帧号完全连续（一帧没丢），但设备时间戳间隔的中位数是 54ms，对应 17.95 fps。
+
+所以判定标准是：
+
+1. 录制文件里帧号连续（`tools/capinfo` 会打印）
+2. 下游的帧间隔逐帧等于录制里的设备时间戳间隔（误差 ≤1ms 的比例 ≥ 99%）
+3. 下游的累计时长和录制一致，相对误差 < 1%
+
+不要求「20 ± 0.2 fps」，只要求「和设备时间戳推算出的帧率一致」。
+
+`tools/e2e/run.sh` 会自动做这三项检查。要注意它必须录满整段（默认就是），只录一部分的话帧数比会被误读成丢帧。

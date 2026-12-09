@@ -19,7 +19,7 @@ CAP="${1:?用法: tools/e2e/run.sh <cap.hmfr>}"
 PUB="${PUB:-rtsp://127.0.0.1:18554/haima-src?timeout=120}"
 SRC="${SRC:-rtsp://127.0.0.1:18554/haima-src}"
 FFMPEG="${FFMPEG:-/opt/homebrew/bin/ffmpeg}"
-FFT="${FFT:-30}"
+FFT="${FFT:-}"   # 留空表示录到回放自然结束
 OUT="${OUT:-/tmp/e2e-down.mkv}"
 LAUNCHD_LABEL="${LAUNCHD_LABEL:-com.haima.grabber}"
 
@@ -47,43 +47,68 @@ REPLAY=$!
 trap 'kill $REPLAY 2>/dev/null; rm -rf "$WORK"' EXIT
 sleep 8
 
-echo "=== 下游拉 ${FFT}s ==="
-timeout $((FFT+15)) "$FFMPEG" -v error -rtsp_transport tcp -i "$SRC" -c copy -t "$FFT" -y "$OUT" 2>&1 | head -3 || true
-kill $REPLAY 2>/dev/null || true
+# 默认录满整段：回放多少秒就录多少秒，否则窗口对不上，
+# 帧数比会被误读成丢帧。
+if [ -z "$FFT" ]; then
+    DUR=$("$WORK/capinfo" "$CAP" | sed -n 's/.*设备时间戳跨度 \([0-9.]*\)s.*/\1/p')
+    FFT=$(awk "BEGIN{printf \"%d\", ($DUR + 10)}")
+fi
+echo "=== 下游拉 ${FFT}s（回放约 ${DUR}s）==="
+"$FFMPEG" -v error -rtsp_transport tcp -i "$SRC" -c copy -t "$FFT" -y "$OUT" 2>&1 | head -3 || true
 wait $REPLAY 2>/dev/null || true
-tail -1 "$WORK/replay.log"
+tail -2 "$WORK/replay.log"
 
-echo "=== 时间轴对比 ==="
-"$WORK/capinfo" --steps "$CAP" | tr -d '-' > "$WORK/rec.steps"
+echo "=== 时间轴对比（先对齐起点，再逐帧比）==="
+# 注意：不要 tr -d '-'。负步长（设备时间戳倒退）是要如实报出来的，
+# 删掉负号等于把它悄悄变成正常步长，正好掩盖 A3 要查的东西。
+"$WORK/capinfo" --steps "$CAP" > "$WORK/rec.steps"
 "$FFMPEG" -hide_banner -i "$OUT" -vf showinfo -f null - 2>&1 \
     | sed -n 's/.*pts_time:\([0-9.]*\).*/\1/p' \
     | awk 'NR>1{printf "%d\n", (($1-prev)*1000)+0.5} {prev=$1}' > "$WORK/down.steps"
 
 cat > "$WORK/cmp.py" <<'CMPEOF'
-import sys, collections
+import sys
 rec = [int(x) for x in open(sys.argv[1]).read().split()]
 down = [int(x) for x in open(sys.argv[2]).read().split()]
-if not rec or not down:
-    print("  没有足够的步长数据")
+if len(rec) < 30 or len(down) < 30:
+    print(f"  步长太少：录制 {len(rec)}，下游 {len(down)}")
     raise SystemExit
 
-n = min(len(rec), len(down))
-print(f"  帧数：录制 {len(rec)+1}，下游 {len(down)+1}，比 {len(down)*100.0/(len(rec)+1):.0f}%")
+# 负步长必须报出来，不能藏
+for name, v in (("录制", rec), ("下游", down)):
+    neg = [x for x in v if x < 0]
+    if neg:
+        print(f"  ❌ {name}里有 {len(neg)} 个负步长（时间戳倒退）")
 
-rec_sum, down_sum = sum(rec[:n]), sum(down[:n])
-err = abs(down_sum - rec_sum) * 100.0 / max(1, rec_sum)
-ok = "✅" if err < 1 else "⚠️"
-print(f"  前 {n} 帧累计：录制 {rec_sum}ms，下游 {down_sum}ms，相对误差 {err:.2f}% {ok}")
+# 用下游前 20 个步长在录制序列里滑窗匹配，找误差最小的偏移
+PROBE = 20
+best = (None, None)  # (误差和, 偏移)
+for off in range(0, len(rec) - PROBE):
+    err = sum(abs(down[i] - rec[off + i]) for i in range(PROBE))
+    if best[0] is None or err < best[0]:
+        best = (err, off)
+if best[1] is None:
+    print("  找不到对齐位置")
+    raise SystemExit
+off = best[1]
+print(f"  起点对齐：下游第 1 帧对应录制第 {off+1} 帧（探针误差和 {best[0]}ms）")
 
-def peak(v):
-    c = collections.Counter(x for x in v if 30 <= x <= 80)
-    return c.most_common(1)[0][0] if c else None
+n = min(len(down), len(rec) - off)
+if n <= 0:
+    print("  对齐后没有重叠区间")
+    raise SystemExit
+exact = sum(1 for i in range(n) if down[i] == rec[off + i])
+near = sum(1 for i in range(n) if abs(down[i] - rec[off + i]) <= 1)
+print(f"  帧数：下游 {len(down)}，对齐后覆盖录制 {n} 帧（录制共 {len(rec)+1} 帧）")
+print(f"  逐帧完全相等：{exact}/{n} = {exact*100.0/n:.1f}%")
+print(f"  逐帧误差 ≤1ms：{near}/{n} = {near*100.0/n:.1f}% {'✅' if near*100.0/n >= 99 else '⚠️'}")
 
-pr, pd = peak(rec), peak(down)
-print(f"  间隔主峰：录制 {pr}ms，下游 {pd}ms {'✅' if pr == pd else '⚠️'}")
+diffs = [(i, down[i], rec[off+i]) for i in range(n) if abs(down[i] - rec[off+i]) > 1]
+for i, a, b in diffs[:5]:
+    print(f"    第 {i} 帧：下游 {a}ms，录制 {b}ms，差 {a-b}ms")
 
-bad = [x for x in down if x <= 0]
-print(f"  重复/倒退时间戳：{len(bad)} 次 {'✅' if not bad else '❌'}")
+rs, ds = sum(rec[off:off+n]), sum(down[:n])
+print(f"  累计：录制 {rs}ms，下游 {ds}ms，相对误差 {abs(ds-rs)*100.0/max(1,rs):.2f}%")
 CMPEOF
 python3 "$WORK/cmp.py" "$WORK/rec.steps" "$WORK/down.steps"
 

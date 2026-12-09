@@ -44,6 +44,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// 回放结束后要主动取消，否则 Runner.Run 的协程永远不返回，
+	// 外面的 wg.Wait() 会把整个进程卡住。
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	f, err := os.Open(*file)
 	if err != nil {
 		log.Fatal(err)
@@ -85,7 +90,11 @@ func main() {
 		due := start.Add(time.Duration(float64(wall.Sub(firstWall)) / *speed))
 		select {
 		case <-ctx.Done():
-			break
+			// 这里必须 return：break 只跳出 select，循环会继续把所有剩下的帧
+			// 一瞬间全推出去。那样设备时间往前跳好几秒、墙钟几乎没动，
+			// 会触发时钟跳变检测并重新对齐。
+			log.Printf("收到中断，回放 %d 帧后停止", frames)
+			return
 		case <-time.After(time.Until(due)):
 		}
 
@@ -107,4 +116,5 @@ func main() {
 	elapsed := time.Since(start)
 	log.Printf("回放结束：%d 帧（视频 %d，其中关键帧 %d；音频 %d），耗时 %.1fs，实际 %.1f fps",
 		frames, video, key, audio, elapsed.Seconds(), float64(video+audio)/elapsed.Seconds())
+	cancel()
 }
