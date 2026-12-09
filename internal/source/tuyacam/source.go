@@ -105,7 +105,7 @@ func Run(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats) err
 }
 
 func session(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats) error {
-	asm := &Assembler{}
+	asm := NewAssembler(st)
 	var mu sync.Mutex // OnVideo 会被多个 consume 协程并发调用
 
 	closed := make(chan error, 1)
@@ -119,7 +119,10 @@ func session(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats)
 		})
 	}
 
-	lastVideo := time.Now()
+	// OnVideo 会被多个 consume 协程并发调用，看门狗协程在另一边读，
+	// 所以必须用原子变量，不能是普通 time.Time。
+	var lastVideo atomic.Int64
+	lastVideo.Store(time.Now().UnixNano())
 	var frameNo atomic.Uint32
 	var audioWarned atomic.Bool
 
@@ -131,7 +134,7 @@ func session(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats)
 		if au == nil {
 			return
 		}
-		lastVideo = time.Now()
+		lastVideo.Store(time.Now().UnixNano())
 		st.VideoAUs.Add(1)
 		sink.Push(media.Frame{
 			Kind:    media.Video,
@@ -186,7 +189,8 @@ func session(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats)
 			case <-done:
 				return
 			case <-t.C:
-				if time.Since(lastVideo) > cfg.IdleTimeout {
+				idle := time.Since(time.Unix(0, lastVideo.Load()))
+				if idle > cfg.IdleTimeout {
 					// lan 在 Close 之后不会再回调 OnClosed，所以自己通知
 					notify(errIdle)
 					cli.Close()
@@ -203,14 +207,10 @@ func session(ctx context.Context, cfg Config, sink source.Sink, st *SourceStats)
 		err = ctx.Err()
 	}
 
-	// 最后一个不完整的帧丢掉：下一个会话会重新开始时间轴
+	// 最后一个不完整的帧丢掉：下一个会话会重新开始时间轴。
+	// 丢弃计数是实时累加到 st 的，这里不用汇总。
 	mu.Lock()
 	asm.Flush()
-	st.AUDDropped.Add(asm.Stats.AUDDropped.Load())
-	st.SEIDropped.Add(asm.Stats.SEIDropped.Load())
-	st.FUIncomplete.Add(asm.Stats.FUIncomplete.Load())
-	st.UnknownDropped.Add(asm.Stats.UnknownDropped.Load())
-	st.NoVCL.Add(asm.Stats.NoVCL.Load())
 	mu.Unlock()
 
 	return err

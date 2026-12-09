@@ -43,22 +43,16 @@ func (au *AU) AnnexB() []byte {
 	return out
 }
 
-// Stats 统计组装过程中的丢弃，全部可观测。
-type Stats struct {
-	AUDDropped     atomic.Uint64 // AUD 被丢弃
-	SEIDropped     atomic.Uint64 // 前缀 SEI 被丢弃
-	FUIncomplete   atomic.Uint64 // FU 分片不连续
-	UnknownDropped atomic.Uint64 // 不认识的 NAL 类型
-	NoVCL          atomic.Uint64 // 只有参数集没有画面的 AU
-}
-
 // Assembler 把 RTP 载荷拼成访问单元。
 //
 // 帧边界按 H.265 的 first_slice_segment_in_pic_flag 判断，不能靠时间戳变化：
 // 这台设备上同一个 IDR 的所有分片共享同一个时间戳，而一帧画面又会被切成
 // 两个 slice（第二个 slice 的 first_slice 标志是 0）。
 type Assembler struct {
-	Stats Stats
+	// stats 是会话层的计数，直接在里面累加。
+	// 不能只在会话结束时汇总——常驻进程一个会话可能跑几天，
+	// 这期间 stats 会一直是 0，真出问题时看不到。
+	stats *SourceStats
 
 	cur     []byte // 正在重组的 FU，存重拼后的完整 NALU（含 2 字节 NAL 头）
 	curTS   uint64
@@ -70,23 +64,41 @@ type Assembler struct {
 	hasVCL  bool
 }
 
+// NewAssembler 创建组装器，计数直接累加到 st。
+func NewAssembler(st *SourceStats) *Assembler {
+	if st == nil {
+		st = &SourceStats{}
+	}
+	return &Assembler{stats: st}
+}
+
+// bump 在 stats 为 nil 时也不 panic。
+func (a *Assembler) bump(c *atomic.Uint64) {
+	if c != nil {
+		c.Add(1)
+	}
+}
+
 // Push 送入一个 RTP 载荷。返回组装完成的上一帧，没有就返回 nil。
 //
 // ts 是这条消息的设备时间戳（毫秒）。
 func (a *Assembler) Push(payload []byte, ts uint64) *AU {
+	// 不能碰到帧边界就 return：一个 AP 包里可能装着 VPS、SPS、PPS，
+	// 处理到 VPS 时上一帧输出，这时候返回会把 SPS 和 PPS 丢掉。
+	var out *AU
 	for _, nalu := range a.split(payload) {
-		if out := a.addNALU(nalu, ts); out != nil {
-			return out
+		if au := a.addNALU(nalu, ts); au != nil {
+			out = au
 		}
 	}
-	return nil
+	return out
 }
 
 // split 把一个 RTP 载荷拆成一个或多个完整 NALU。
 // FU 分片会先攒起来，攒齐了才返回。
 func (a *Assembler) split(p []byte) [][]byte {
 	if len(p) < 2 {
-		a.Stats.UnknownDropped.Add(1)
+		a.bump(&a.stats.UnknownDropped)
 		return nil
 	}
 	typ := (p[0] >> 1) & 0x3f
@@ -100,7 +112,7 @@ func (a *Assembler) split(p []byte) [][]byte {
 			n := int(p[i])<<8 | int(p[i+1])
 			i += 2
 			if n <= 0 || i+n > len(p) {
-				a.Stats.UnknownDropped.Add(1)
+				a.bump(&a.stats.UnknownDropped)
 				break
 			}
 			out = append(out, p[i:i+n])
@@ -110,7 +122,7 @@ func (a *Assembler) split(p []byte) [][]byte {
 
 	case nalTypeFragUnit:
 		if len(p) < 3 {
-			a.Stats.FUIncomplete.Add(1)
+			a.bump(&a.stats.FUIncomplete)
 			return nil
 		}
 		// FU 头在 p[2]：bit7 = S，bit6 = E，低 6 位是内层类型。
@@ -119,7 +131,7 @@ func (a *Assembler) split(p []byte) [][]byte {
 		switch {
 		case head&0x80 != 0: // 首片
 			if a.fuOpen {
-				a.Stats.FUIncomplete.Add(1)
+				a.bump(&a.stats.FUIncomplete)
 			}
 			// 重建 2 字节 NAL 头：保留 F 位和 LayerId，把类型换成内层类型。
 			a.cur = []byte{p[0]&0x81 | inner<<1, p[1]}
@@ -132,7 +144,7 @@ func (a *Assembler) split(p []byte) [][]byte {
 			return nil
 		case head&0x40 != 0: // 尾片
 			if !a.fuOpen {
-				a.Stats.FUIncomplete.Add(1)
+				a.bump(&a.stats.FUIncomplete)
 				return nil
 			}
 			a.cur = append(a.cur, p[3:]...)
@@ -140,7 +152,7 @@ func (a *Assembler) split(p []byte) [][]byte {
 			return [][]byte{a.cur}
 		default: // 中间片
 			if !a.fuOpen {
-				a.Stats.FUIncomplete.Add(1)
+				a.bump(&a.stats.FUIncomplete)
 				return nil
 			}
 			a.cur = append(a.cur, p[3:]...)
@@ -155,17 +167,17 @@ func (a *Assembler) split(p []byte) [][]byte {
 // addNALU 按 first_slice 判断帧边界。
 func (a *Assembler) addNALU(n []byte, ts uint64) *AU {
 	if len(n) < 3 {
-		a.Stats.UnknownDropped.Add(1)
+		a.bump(&a.stats.UnknownDropped)
 		return nil
 	}
 	typ := (n[0] >> 1) & 0x3f
 
 	switch typ {
 	case nalTypeAUD:
-		a.Stats.AUDDropped.Add(1)
+		a.bump(&a.stats.AUDDropped)
 		return nil
 	case nalTypeSEI, nalTypeSEI2:
-		a.Stats.SEIDropped.Add(1)
+		a.bump(&a.stats.SEIDropped)
 		return nil
 	}
 
@@ -187,7 +199,8 @@ func (a *Assembler) addNALU(n []byte, ts uint64) *AU {
 		a.hasVCL = true
 		a.accTS = ts // 画面帧的时间戳优先于参数集
 	}
-	if typ == nalTypeIDR || typ == nalTypeIDR2 {
+	// IRAP 覆盖 IDR(19)、CRA(20)、BLA(16~18) 和 IDR_N_LP(21)
+	if typ >= nalTypeIRAPMin && typ <= 21 {
 		a.accKey = true
 	}
 	return out
@@ -206,7 +219,7 @@ func (a *Assembler) emit() *AU {
 // Flush 取出最后一帧。会话结束前调用，调用方负责丢弃。
 func (a *Assembler) Flush() *AU {
 	if !a.hasVCL {
-		a.Stats.NoVCL.Add(1)
+		a.bump(&a.stats.NoVCL)
 		a.acc, a.accKey = nil, false
 		return nil
 	}

@@ -61,9 +61,18 @@ func main() {
 
 	var runner *publish.Runner
 	if *pub != "" {
+		// 音频编码从录制里读，不能写死。haima 的是 PCMA，qbb 的是 L16，
+		// 写死的话回放 qbb 的录制会声明 PCMA 却发 L16 数据，音频变噪声。
+		codec := detectAudioCodec(*file)
+		if codec == 0 {
+			log.Printf("警告：录制里没有音频帧，不推音频轨")
+		} else {
+			log.Printf("音频编码：%v", codec)
+		}
 		clk := &timeline.Clock{}
 		defer func() { log.Printf("时间轴对齐 %d 次", clk.Aligns) }()
-		runner = &publish.Runner{URL: *pub, Clock: clk, Audio: publish.AudioSpec{Codec: media.CodecPCMA, Rate: 16000, Channels: 1}, Logf: log.Printf}
+		runner = &publish.Runner{URL: *pub, Clock: clk,
+			Audio: publish.AudioSpec{Codec: codec, Rate: 16000, Channels: 1}, Logf: log.Printf}
 		var wg sync.WaitGroup
 		wg.Add(1)
 		go func() { defer wg.Done(); _ = runner.Run(ctx) }()
@@ -117,4 +126,26 @@ func main() {
 	log.Printf("回放结束：%d 帧（视频 %d，其中关键帧 %d；音频 %d），耗时 %.1fs，实际 %.1f fps",
 		frames, video, key, audio, elapsed.Seconds(), float64(video+audio)/elapsed.Seconds())
 	cancel()
+}
+
+// detectAudioCodec 扫一遍录制文件，返回第一个音频帧的编码。
+func detectAudioCodec(path string) media.Codec {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	r, err := record.Open(f)
+	if err != nil {
+		return 0
+	}
+	for {
+		fr, _, err := r.Next()
+		if err != nil {
+			return 0
+		}
+		if fr.Kind == media.Audio {
+			return fr.Codec
+		}
+	}
 }

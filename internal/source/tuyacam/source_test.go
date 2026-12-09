@@ -234,3 +234,42 @@ func TestAudioPushedAsL16(t *testing.T) {
 		t.Fatalf("时间戳应为 1014996724，得到 %d", audio.DevTS)
 	}
 }
+
+// 多个协程同时调用 OnVideo 不能有数据竞争。
+//
+// 这台摄像头会为每个 media conversation 各起一个 consume 协程，
+// 所以 OnVideo 是并发调用的。这个用例在 -race 下跑。
+func TestConcurrentOnVideo(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	stubClient(t, func(_ context.Context, cc lan.ClientConfig) {
+		var wg sync.WaitGroup
+		for g := 0; g < 2; g++ {
+			wg.Add(1)
+			go func(g int) {
+				defer wg.Done()
+				for i := 0; i < 500; i++ {
+					// 每个协程送独立的 P slice，交替让出
+					cc.OnVideo(&lan.VideoFrame{
+						NAL:       videoPayload(3, true, byte(g), byte(i)),
+						Timestamp: uint64(1000 + i*50),
+					})
+					time.Sleep(time.Microsecond)
+				}
+			}(g)
+		}
+		wg.Wait()
+		cc.OnClosed(errors.New("done"))
+		cancel()
+	})
+
+	rec := &recorder{}
+	st := &SourceStats{}
+	cfg := Config{Client: lan.ClientConfig{}, IdleTimeout: time.Second, Logf: t.Logf}
+	_ = Run(ctx, cfg, rec, st)
+
+	if st.VideoAUs.Load() == 0 {
+		t.Fatal("应当输出至少一个 AU")
+	}
+}
