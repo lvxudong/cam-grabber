@@ -1,0 +1,108 @@
+// replay 按录制文件里的真实节奏回放帧序列。
+//
+// 用途：没有摄像头时验证推流链路。喂给它的时间戳和真实抓包完全一致，
+// 所以下游收到的帧间隔应该和录制时逐帧对得上——这是 A3 的判定依据。
+//
+// 用法：
+//
+//	replay --file cap.hmfr --publish rtsp://127.0.0.1:18554/haima-src?timeout=120
+//	replay --file cap.hmfr --speed 4        # 4 倍速，快速跑完
+//	replay --file cap.hmfr --stats 5s
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"io"
+	"log"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/lvxudong/haima-grabber/internal/media"
+	"github.com/lvxudong/haima-grabber/internal/publish"
+	"github.com/lvxudong/haima-grabber/internal/record"
+	"github.com/lvxudong/haima-grabber/internal/timeline"
+)
+
+func main() {
+	file := flag.String("file", "", "录制文件（.hmfr）")
+	pub := flag.String("publish", "", "推流地址；留空则只统计不推流")
+	speed := flag.Float64("speed", 1, "回放倍速")
+	flag.Parse()
+
+	if *file == "" {
+		log.Fatal("需要 --file")
+	}
+	if *speed <= 0 {
+		log.Fatal("--speed 必须大于 0")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	f, err := os.Open(*file)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer f.Close()
+	r, err := record.Open(f)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	var runner *publish.Runner
+	if *pub != "" {
+		runner = &publish.Runner{URL: *pub, Clock: &timeline.Clock{}, AudioRate: 16000, Logf: log.Printf}
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = runner.Run(ctx) }()
+		defer wg.Wait()
+	}
+
+	var frames, video, audio, key int
+	start := time.Now()
+	var firstWall time.Time
+
+	for {
+		fr, wall, err := r.Next()
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				log.Printf("读取中断：%v", err)
+			}
+			break
+		}
+		if firstWall.IsZero() {
+			firstWall = wall
+		}
+
+		// 按录制时的相对到达时间回放
+		due := start.Add(time.Duration(float64(wall.Sub(firstWall)) / *speed))
+		select {
+		case <-ctx.Done():
+			break
+		case <-time.After(time.Until(due)):
+		}
+
+		frames++
+		switch fr.Kind {
+		case media.Video:
+			video++
+			if fr.Key {
+				key++
+			}
+		case media.Audio:
+			audio++
+		}
+		if runner != nil {
+			runner.Push(fr)
+		}
+	}
+
+	elapsed := time.Since(start)
+	log.Printf("回放结束：%d 帧（视频 %d，其中关键帧 %d；音频 %d），耗时 %.1fs，实际 %.1f fps",
+		frames, video, key, audio, elapsed.Seconds(), float64(video+audio)/elapsed.Seconds())
+}
