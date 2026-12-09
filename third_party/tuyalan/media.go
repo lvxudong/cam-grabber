@@ -176,28 +176,16 @@ func sampleRate(index uint16) int {
 // short form those bytes are payload and read as nonsense. Reading only the
 // long form leaves every short-form message looking like a gigabyte unit,
 // which is most of the picture data on this hardware.
-// lastSubRaw 保存最近一次解析出的子头原始字节，只给调试输出用。
-var lastSubRaw string
-
-// lastMsgHdr 保存最近一次解析的媒体头前 32 字节，只给调试输出用。
-var lastMsgHdr string
-
 func mediaPayload(msg []byte) (cmd uint32, ts uint64, long bool, payload []byte, ok bool) {
 	if len(msg) < mediaHeaderLen+shortSubHeaderLen {
 		return 0, 0, false, nil, false
 	}
 	cmd = binary.LittleEndian.Uint32(msg[:4])
-	n := mediaHeaderLen
-	if len(msg) < n {
-		n = len(msg)
-	}
-	lastMsgHdr = hex.EncodeToString(msg[:n])
 	sub := msg[mediaHeaderLen:]
 
 	if len(sub) >= subHeaderLen {
 		length := int(binary.LittleEndian.Uint32(sub[:4]))
 		if length >= subHeaderOverhead && length-subHeaderOverhead == len(sub)-subHeaderLen {
-			lastSubRaw = hex.EncodeToString(sub[:subHeaderLen])
 			// [0:4] 长度(LE)  [4:8] 流id+序号(LE)  [8:12] 毫秒(BE)  [12:16] 固定 0x0a
 			//
 			// 毫秒字段是大端。之前把 [4:12] 当成一个 LE64 读，等于把小端的
@@ -208,7 +196,6 @@ func mediaPayload(msg []byte) (cmd uint32, ts uint64, long bool, payload []byte,
 
 	// Short form: [0:4] 毫秒(BE)  [4:8] 固定 0x0a，然后是载荷。
 	// 毫秒字段同样是大端。
-	lastSubRaw = hex.EncodeToString(sub[:shortSubHeaderLen])
 	payload = sub[shortSubHeaderLen:]
 	if len(payload) == 0 {
 		return 0, 0, false, nil, false

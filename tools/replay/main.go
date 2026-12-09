@@ -125,6 +125,10 @@ func main() {
 	elapsed := time.Since(start)
 	log.Printf("回放结束：%d 帧（视频 %d，其中关键帧 %d；音频 %d），耗时 %.1fs，实际 %.1f fps",
 		frames, video, key, audio, elapsed.Seconds(), float64(video+audio)/elapsed.Seconds())
+	// 等队列排空再取消，否则最后几帧会被 ctx 取消一起丢掉
+	if runner != nil {
+		runner.Idle(ctx)
+	}
 	cancel()
 }
 

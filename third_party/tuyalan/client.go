@@ -514,13 +514,13 @@ func (c *Client) consume(ctx context.Context, r mediaReader, aesKey []byte) erro
 		case CmdMediaVideo:
 			if c.cfg.OnVideo != nil {
 				vf := parseVideo(msg, ts, long, payload)
-				dumpVideo(vf)
+				dumpVideo(vf, msg)
 				c.cfg.OnVideo(vf)
 			}
 		case CmdMediaAudio:
 			if c.cfg.OnAudio != nil {
 				af := parseAudio(msg, ts, long, payload)
-				dumpAudio(af)
+				dumpAudio(af, msg)
 				c.cfg.OnAudio(af)
 			}
 		}

@@ -79,6 +79,9 @@ func (r *Runner) SessionStart() {
 	r.pushMu.Lock()
 	defer r.pushMu.Unlock()
 	r.Clock.NewSession()
+	// 新会话的时间轴从头开始，必须等一个关键帧才能继续推，
+	// 否则第一帧是 P 帧的话下游解不出来。
+	r.needKey.Store(true)
 }
 
 // Push 入队一帧。不阻塞：队列满就丢并计数，视频丢帧后等下一个关键帧。
@@ -111,6 +114,22 @@ func (r *Runner) Push(fr media.Frame) {
 	}
 }
 
+// Idle 等队列排空。回放工具在结束前调它，否则队列里剩下的帧会被
+// ctx 取消一起丢掉。
+func (r *Runner) Idle(ctx context.Context) {
+	r.init()
+	for {
+		if len(r.q) == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
 // Run 消费队列直到 ctx 取消。
 func (r *Runner) Run(ctx context.Context) error {
 	r.init()
@@ -127,9 +146,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		aEnc     *rtplpcm.Encoder
 		params   Params
 		openedAt time.Time
-		// ntpBase 是建流那一刻的墙钟，RTCP 的 NTP 字段用它加 PTS。
-		// 用写包时的当前时间会让下游直接拿 RTCP 做音画同步时错位。
+		// ntpBase 是建流那一刻的墙钟，ptsBase 是那一刻对应的输出时间。
+		// RTCP 的 NTP 字段用 ntpBase + (pts - ptsBase)：PTS 的绝对值可能是
+		// 设备时间轴上的任意位置（比如已经跑了一小时），直接加会算出
+		// 偏离本机时钟几小时的 NTP。
 		ntpBase time.Time
+		ptsBase time.Duration
 	)
 
 	closeStream := func() {
@@ -147,6 +169,17 @@ func (r *Runner) Run(ctx context.Context) error {
 			closeStream()
 			return ctx.Err()
 		case p := <-r.q:
+			// 参数集变了要重建，否则下游用旧的参数集解新帧。
+			// 检查放在建流之前：关掉旧流后同一个关键帧会走下面的建流分支，
+			// 用新参数集重新推出去。原来放在后面加 continue 会把这个
+			// 关键帧丢掉，结果永远等不到下一次重建。
+			if c != nil && p.fr.Kind == media.Video && p.fr.Key {
+				if ps, ok := ParamsFromAU(p.au); ok && !ps.Equal(params) {
+					r.Logf("publish: 参数集变化，重建推流")
+					closeStream()
+				}
+			}
+
 			if c == nil {
 				// 还没建流：只在关键帧处建，否则下游从 P 帧开始解不出来
 				if p.fr.Kind != media.Video || !p.fr.Key {
@@ -190,28 +223,21 @@ func (r *Runner) Run(ctx context.Context) error {
 				ntpBase = openedAt
 				r.lastVPTS, r.lastAPTS = 0, 0
 				r.vPTSSeen, r.aPTSSeen = false, false
+				ptsBase = p.pts
 				r.Opens.Add(1)
 				r.needKey.Store(false)
 			}
 
-			// 参数集变了要重建，否则下游用旧的参数集解新帧
-			if p.fr.Kind == media.Video && p.fr.Key {
-				if ps, ok := ParamsFromAU(p.au); ok && !ps.Equal(params) {
-					r.Logf("publish: 参数集变化，重建推流")
-					closeStream()
-					r.needKey.Store(true)
-					continue
-				}
-			}
-
+			// 只有视频关键帧才能结束恢复状态。丢帧只影响视频，
+			// 音频帧进来就把 needKey 清掉的话，紧跟的 P 帧会漏出去。
 			if r.needKey.Load() {
-				if p.fr.Kind == media.Video && !p.fr.Key {
+				if p.fr.Kind != media.Video || !p.fr.Key {
 					continue
 				}
 				r.needKey.Store(false)
 			}
 
-			if err := r.write(c, vMedia, aMedia, vEnc, aEnc, ntpBase, p); err != nil {
+			if err := r.write(c, vMedia, aMedia, vEnc, aEnc, ntpBase, ptsBase, p); err != nil {
 				r.Logf("publish: 写包失败: %v", err)
 				if time.Since(openedAt) > 60*time.Second {
 					bo.Reset()
@@ -278,7 +304,7 @@ func nextPTS(last *time.Duration, seen *bool, pts time.Duration) time.Duration {
 }
 
 func (r *Runner) write(c *gortsplib.Client, vMedia, aMedia *description.Media,
-	vEnc *rtph265.Encoder, aEnc *rtplpcm.Encoder, ntpBase time.Time, p payload) error {
+	vEnc *rtph265.Encoder, aEnc *rtplpcm.Encoder, ntpBase time.Time, ptsBase time.Duration, p payload) error {
 	switch p.fr.Kind {
 	case media.Video:
 		p.pts = nextPTS(&r.lastVPTS, &r.vPTSSeen, p.pts)
@@ -288,7 +314,7 @@ func (r *Runner) write(c *gortsplib.Client, vMedia, aMedia *description.Media,
 		}
 		for _, pkt := range pkts {
 			pkt.Timestamp += timeline.RTP(p.pts, 90000, r.vBase)
-			if err := c.WritePacketRTPWithNTP(vMedia, pkt, ntpBase.Add(p.pts)); err != nil {
+			if err := c.WritePacketRTPWithNTP(vMedia, pkt, ntpBase.Add(p.pts-ptsBase)); err != nil {
 				return err
 			}
 		}
@@ -303,7 +329,7 @@ func (r *Runner) write(c *gortsplib.Client, vMedia, aMedia *description.Media,
 		}
 		for _, pkt := range pkts {
 			pkt.Timestamp += timeline.RTP(p.pts, r.Audio.Rate, r.aBase)
-			if err := c.WritePacketRTPWithNTP(aMedia, pkt, ntpBase.Add(p.pts)); err != nil {
+			if err := c.WritePacketRTPWithNTP(aMedia, pkt, ntpBase.Add(p.pts-ptsBase)); err != nil {
 				return err
 			}
 		}
