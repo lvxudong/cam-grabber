@@ -10,6 +10,8 @@ import (
 	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph265"
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtplpcm"
 	"github.com/cenkalti/backoff/v4"
 
 	"github.com/lvxudong/haima-grabber/internal/media"
@@ -97,6 +99,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		c        *gortsplib.Client
 		vMedia   *description.Media
 		aMedia   *description.Media
+		vEnc     *rtph265.Encoder
+		aEnc     *rtplpcm.Encoder
 		params   Params
 		openedAt time.Time
 	)
@@ -105,7 +109,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		if c != nil {
 			c.Close()
 			c = nil
-			vMedia, aMedia = nil, nil
+			vMedia, aMedia, vEnc, aEnc = nil, nil, nil, nil
 		}
 	}
 	defer closeStream()
@@ -128,15 +132,33 @@ func (r *Runner) Run(ctx context.Context) error {
 				}
 				nc, vm, am, err := r.open(ctx, ps)
 				if err != nil {
-					r.Logf("publish: 建流失败: %v，%v 后重试", err, bo.NextBackOff())
+					d := bo.NextBackOff()
+					r.Logf("publish: 建流失败: %v，%v 后重试", err, d)
 					select {
 					case <-ctx.Done():
 						return ctx.Err()
-					case <-time.After(bo.NextBackOff()):
+					case <-time.After(d):
 					}
 					continue
 				}
 				c, vMedia, aMedia, params = nc, vm, am, ps
+				// 编码器建一次就复用，每帧新建既慢又会让分片序号从头开始
+				var e1 error
+				vEnc, e1 = vfOf(vMedia).CreateEncoder()
+				if e1 != nil {
+					r.Logf("publish: 建视频编码器失败: %v", e1)
+					closeStream()
+					continue
+				}
+				if aMedia != nil {
+					var e2 error
+					aEnc, e2 = afOf(aMedia).CreateEncoder()
+					if e2 != nil {
+						r.Logf("publish: 建音频编码器失败: %v", e2)
+						closeStream()
+						continue
+					}
+				}
 				openedAt = time.Now()
 				r.Opens.Add(1)
 				r.needKey.Store(false)
@@ -159,7 +181,7 @@ func (r *Runner) Run(ctx context.Context) error {
 				r.needKey.Store(false)
 			}
 
-			if err := r.write(c, vMedia, aMedia, p); err != nil {
+			if err := r.write(c, vMedia, aMedia, vEnc, aEnc, p); err != nil {
 				r.Logf("publish: 写包失败: %v", err)
 				if time.Since(openedAt) > 60*time.Second {
 					bo.Reset()
@@ -194,16 +216,16 @@ func (r *Runner) open(ctx context.Context, ps Params) (*gortsplib.Client, *descr
 	return c, vm, am, nil
 }
 
+func vfOf(m *description.Media) *format.H265 { return m.Formats[0].(*format.H265) }
+
+func afOf(m *description.Media) *format.G711 { return m.Formats[0].(*format.G711) }
+
 // write 把一帧写成 RTP 包。
-func (r *Runner) write(c *gortsplib.Client, vMedia, aMedia *description.Media, p payload) error {
+func (r *Runner) write(c *gortsplib.Client, vMedia, aMedia *description.Media,
+	vEnc *rtph265.Encoder, aEnc *rtplpcm.Encoder, p payload) error {
 	switch p.fr.Kind {
 	case media.Video:
-		vf := vMedia.Formats[0].(*format.H265)
-		enc, err := vf.CreateEncoder()
-		if err != nil {
-			return err
-		}
-		pkts, err := enc.Encode(p.au)
+		pkts, err := vEnc.Encode(p.au)
 		if err != nil {
 			return err
 		}
@@ -218,12 +240,7 @@ func (r *Runner) write(c *gortsplib.Client, vMedia, aMedia *description.Media, p
 		if aMedia == nil {
 			return nil
 		}
-		af := aMedia.Formats[0].(*format.G711)
-		enc, err := af.CreateEncoder()
-		if err != nil {
-			return err
-		}
-		pkts, err := enc.Encode(p.fr.Data)
+		pkts, err := aEnc.Encode(p.fr.Data)
 		if err != nil {
 			return err
 		}

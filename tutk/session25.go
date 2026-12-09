@@ -216,6 +216,7 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 
 	if !validTailLen(tailLen) || tailLen > len(s.waitData) {
 		dumpf("BADTAIL ch=%02x frame=%d tailLen=%d total=%d", cmd[0], frameNo, tailLen, len(s.waitData))
+		s.badTail.Add(1)
 		s.waitData = s.waitData[:0]
 		return msgMediaLost
 	}
