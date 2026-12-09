@@ -262,7 +262,7 @@ func (c *Conn) WriteCommand(ctrlType uint32, ctrlData []byte) error {
 }
 
 // ReadPacket reads a media data packet from the camera (blocking).
-func (c *Conn) ReadPacket() (hdr, payload []byte, err error) {
+func (c *Conn) ReadPacket() (Frame, error) {
 	return c.session.RecvFrameData()
 }
 

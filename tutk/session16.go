@@ -15,6 +15,19 @@ import (
 )
 
 // Session is the interface for TUTK session handling (v16 and v25).
+// Frame 是一帧媒体数据。
+//
+// FrameNo 和 Key 一起交上去，是因为丢帧可能发生在任何一层：
+// 组装时丢分片、重排缓冲跳包、或者接收队列满了被挤掉。
+// 只有消费端按帧号连续性能同时覆盖这些情况。
+type Frame struct {
+	Info    []byte // 帧尾 FRAMEINFO
+	Data    []byte // 视频/音频载荷
+	FrameNo uint32 // 该媒体类型的帧号（cmd2[16:20]）
+	Key     bool   // 关键帧（帧尾标志）
+	Audio   bool   // 音频帧
+}
+
 type Session interface {
 	Close() error
 
@@ -24,7 +37,7 @@ type Session interface {
 	SendFrameData(frameInfo, frameData []byte) []byte
 
 	RecvIOCtrl() (ctrlType uint32, ctrlData []byte, err error)
-	RecvFrameData() (frameInfo, frameData []byte, err error)
+	RecvFrameData() (Frame, error)
 
 	SessionRead(chID byte, buf []byte) int
 	SessionWrite(chID byte, buf []byte) error
@@ -40,7 +53,7 @@ func NewSession16(conn net.Conn, sid8 []byte) *Session16 {
 		conn:   conn,
 		sid16:  sid16,
 		rawCmd: make(chan []byte, 10),
-		rawPkt: make(chan [2][]byte, 512),
+		rawPkt: make(chan Frame, 512),
 	}
 }
 
@@ -49,7 +62,7 @@ type Session16 struct {
 	sid16 []byte
 
 	rawCmd chan []byte
-	rawPkt chan [2][]byte
+	rawPkt chan Frame
 
 	seqSendCh0 uint16
 	seqSendCh1 uint16
@@ -159,12 +172,12 @@ func (s *Session16) RecvIOCtrl() (ctrlType uint32, ctrlData []byte, err error) {
 	return binary.LittleEndian.Uint32(buf), buf[4:], nil
 }
 
-func (s *Session16) RecvFrameData() (frameInfo, frameData []byte, err error) {
-	buf, ok := <-s.rawPkt
+func (s *Session16) RecvFrameData() (Frame, error) {
+	f, ok := <-s.rawPkt
 	if !ok {
-		return nil, nil, io.EOF
+		return Frame{}, io.EOF
 	}
-	return buf[0], buf[1], nil
+	return f, nil
 }
 
 func (s *Session16) SessionRead(chID byte, cmd []byte) int {
@@ -214,8 +227,10 @@ func (s *Session16) SessionRead(chID byte, cmd []byte) int {
 			return msgUnknown
 		}
 
+		// 16 协议没有帧号字段，FrameNo 留 0，消费端会当成第一帧。
+		frame := Frame{Info: packetData[0], Data: packetData[1]}
 		select {
-		case s.rawPkt <- packetData:
+		case s.rawPkt <- frame:
 		default:
 			// Queue full - drop oldest to keep latest frame
 			select {
@@ -223,7 +238,7 @@ func (s *Session16) SessionRead(chID byte, cmd []byte) int {
 			default:
 			}
 			select {
-			case s.rawPkt <- packetData:
+			case s.rawPkt <- frame:
 			default:
 			}
 		}

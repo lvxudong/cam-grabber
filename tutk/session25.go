@@ -48,11 +48,6 @@ type Session25 struct {
 	waitAudio bool
 	// waitBusy 表示当前有一帧正在拼，还没收到尾分片。
 	waitBusy bool
-
-	// 视频帧号追踪，用于丢帧检测。
-	lastVideoFrame uint32
-	videoFrameSeen bool
-	needKey        bool
 }
 
 const cmdHdrSize25 = 28
@@ -220,38 +215,18 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	}
 
 	n := len(s.waitData) - tailLen
-	packetData := [2][]byte{bytes.Clone(s.waitData[n:]), bytes.Clone(s.waitData[:n])}
-	dumpf("FR ch=%02x frame=%d n=%d tail=%x head=%x", cmd[0], frameNo, n, packetData[0], packetData[1][:min(n, 16)])
+	tail := bytes.Clone(s.waitData[n:])
+	data := bytes.Clone(s.waitData[:n])
+	// 帧尾第 2 字节的最低位是关键帧标志（IDR 是 50 00 01 00，P 是 50 00 00 00）
+	key := len(tail) > 2 && tail[2]&0x01 != 0
+	packetData := Frame{Info: tail, Data: data, FrameNo: frameNo, Key: key, Audio: audio}
+	dumpf("FR ch=%02x frame=%d n=%d tail=%x head=%x", cmd[0], frameNo, n, tail, data[:min(n, 16)])
 
-	if !audio && !knownCodec(packetData[0][0]) {
+	if !audio && len(tail) > 0 && !knownCodec(tail[0]) {
 		s.badTail.Add(1)
 		if s.badTail.Load() == 1 {
 			log.Printf("帧尾首字节 0x%02x 不是已知编码类型，帧尾长度 %d 可能不对",
-				packetData[0][0], tailLen)
-		}
-	}
-
-	// 丢帧检测按视频帧号：cmd2[16:20] 在视频 I/P 帧之间连续递增，
-	// 音频有自己独立的序列。跳号一定意味着丢了整帧——包括只有一个
-	// 分片的 P 帧整帧丢失，那种情况以前完全查不到。
-	// 跳号后丢掉后续帧，直到帧尾的 keyframe 标志出现。
-	if !audio {
-		if s.videoFrameSeen && frameNo != s.lastVideoFrame+1 {
-			dumpf("GAP frame=%d last=%d", frameNo, s.lastVideoFrame)
-			s.lost.Add(int64(frameNo - s.lastVideoFrame - 1))
-			s.needKey = true
-		}
-		s.videoFrameSeen = true
-		s.lastVideoFrame = frameNo
-
-		// 帧尾第 2 字节的最低位是关键帧标志（IDR 是 50 00 01 00，P 是 50 00 00 00）
-		if len(packetData[0]) > 2 && packetData[0][2]&0x01 != 0 {
-			s.needKey = false
-		}
-		if s.needKey {
-			dumpf("DROP-UNTIL-KEY frame=%d", frameNo)
-			s.waitData = s.waitData[:0]
-			return msgMediaLost
+				tail[0], tailLen)
 		}
 	}
 
@@ -260,7 +235,7 @@ func (s *Session25) handleChunk(cmd []byte, checkSeq bool) int {
 	default:
 		// 队列满，丢最旧的一帧保最新的。被丢的那帧可能是音频，
 		// 按它自己的帧尾首字节判断，别把音频的丢包算成视频的。
-		dumpf("QDROP")
+		dumpf("QDROP frame=%d", frameNo)
 		select {
 		case <-s.rawPkt:
 		default:

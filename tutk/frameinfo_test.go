@@ -76,7 +76,7 @@ func TestFrameTailCutExactly(t *testing.T) {
 		}
 	}()
 	s := NewSession25(srv, make([]byte, 8))
-	s.rawPkt = make(chan [2][]byte, 4)
+	s.rawPkt = make(chan Frame, 4)
 
 	cmd := buildMediaCmd(1, true, video, 1)
 	if got := s.handleChunk(cmd, false); got != msgMediaFrame {
@@ -84,12 +84,12 @@ func TestFrameTailCutExactly(t *testing.T) {
 	}
 
 	pkt := <-s.rawPkt
-	if len(pkt[0]) != frameInfoLen {
-		t.Fatalf("帧尾应为 %d 字节，得到 %d", frameInfoLen, len(pkt[0]))
+	if len(pkt.Info) != frameInfoLen {
+		t.Fatalf("帧尾应为 %d 字节，得到 %d", frameInfoLen, len(pkt.Info))
 	}
-	if !bytes.Equal(pkt[1], video) {
+	if !bytes.Equal(pkt.Data, video) {
 		t.Fatalf("视频数据被改动：期望 %d 字节，得到 %d，首字节 0x%02x",
-			len(video), len(pkt[1]), pkt[1][0])
+			len(video), len(pkt.Data), pkt.Data[0])
 	}
 }
 
@@ -107,84 +107,75 @@ func TestKnownCodec(t *testing.T) {
 	}
 }
 
-// 音频帧号跳号不该影响视频（音频有独立序列）。
-func TestAudioGapNotCounted(t *testing.T) {
+// 组装出来的 Frame 必须带上帧号、关键帧标志和音频标记，
+// 消费端才能判断连续性。
+func TestFrameCarriesMetadata(t *testing.T) {
 	s, cli := newTestSession(t)
 	defer cli.Close()
 
-	before := s.lost.Load()
-	// 音频帧号从 1 跳到 100，跳了 98 帧
-	a := buildMediaCmd(1, true, make([]byte, 800), 1)
+	key := buildMediaCmdKey(1, true, make([]byte, 1000), 42, true)
+	key[0] = 0x05
+	s.handleChunk(key, false)
+
+	f := <-s.rawPkt
+	if f.FrameNo != 42 {
+		t.Fatalf("帧号应为 42，得到 %d", f.FrameNo)
+	}
+	if !f.Key {
+		t.Fatal("应标记为关键帧")
+	}
+	if f.Audio {
+		t.Fatal("不应标记为音频")
+	}
+	if len(f.Data) != 1000 {
+		t.Fatalf("载荷应为 1000 字节，得到 %d", len(f.Data))
+	}
+}
+
+// 音频帧要带上 Audio 标记，消费端才不会把音频帧号算进视频连续性。
+func TestAudioFrameFlagged(t *testing.T) {
+	s, cli := newTestSession(t)
+	defer cli.Close()
+
+	a := buildMediaCmdKey(1, true, make([]byte, 800), 7, false)
 	a[0] = 0x03
 	s.handleChunk(a, false)
-	a2 := buildMediaCmd(2, true, make([]byte, 800), 100)
-	a2[0] = 0x03
-	s.handleChunk(a2, false)
 
-	if got := s.lost.Load(); got != before {
-		t.Fatalf("音频跳号不应计入视频丢帧，%d -> %d", before, got)
+	f := <-s.rawPkt
+	if !f.Audio {
+		t.Fatal("应标记为音频帧")
+	}
+	if f.FrameNo != 7 {
+		t.Fatalf("帧号应为 7，得到 %d", f.FrameNo)
 	}
 }
 
-// 视频帧号跳号必须计入，并且丢到下一个关键帧。
-func TestVideoGapCounted(t *testing.T) {
+// 接收队列满时挤掉最旧的帧，被挤掉的那帧不会出现在队列里——
+// 这正是消费端必须按帧号判断连续性的原因。
+func TestQueueOverflowVisibleByFrameNo(t *testing.T) {
 	s, cli := newTestSession(t)
 	defer cli.Close()
+	// 缩小队列以便制造溢出
+	s.rawPkt = make(chan Frame, 2)
 
-	// 帧 1 是关键帧
-	v1 := buildMediaCmdKey(1, true, make([]byte, 1000), 1, true)
-	v1[0] = 0x05
-	s.handleChunk(v1, false)
-	if s.needKey {
-		t.Fatal("关键帧不应进入 resync")
+	for i := uint32(1); i <= 4; i++ {
+		cmd := buildMediaCmdKey(1, true, make([]byte, 500), i, false)
+		cmd[0] = 0x07
+		s.handleChunk(cmd, false)
 	}
 
-	// 帧 5 跳过了 2、3、4
-	v5 := buildMediaCmd(2, true, make([]byte, 1000), 5)
-	v5[0] = 0x07
-	s.handleChunk(v5, false)
-
-	if got := s.lost.Load(); got != 3 {
-		t.Fatalf("应计入 3 个丢帧，实际 %d", got)
+	if len(s.rawPkt) != 2 {
+		t.Fatalf("队列应只剩 2 帧，实际 %d", len(s.rawPkt))
 	}
-	if !s.needKey {
-		t.Fatal("跳号后应进入 resync")
+	first := <-s.rawPkt
+	second := <-s.rawPkt
+	// 剩下的是最后两帧，帧号 3 和 4
+	if first.FrameNo != 3 || second.FrameNo != 4 {
+		t.Fatalf("应剩下帧号 3、4，实际 %d、%d", first.FrameNo, second.FrameNo)
 	}
-	if len(s.rawPkt) != 1 {
-		t.Fatalf("resync 期间不应再投递帧，队列长度 %d", len(s.rawPkt))
-	}
-}
-
-// 关键帧到达后 resync 应该结束。
-func TestResyncEndsOnKeyframe(t *testing.T) {
-	s, cli := newTestSession(t)
-	defer cli.Close()
-
-	v1 := buildMediaCmdKey(1, true, make([]byte, 1000), 1, true)
-	v1[0] = 0x05
-	s.handleChunk(v1, false)
-
-	v9 := buildMediaCmd(2, true, make([]byte, 1000), 9) // 跳号
-	v9[0] = 0x07
-	s.handleChunk(v9, false)
-	if !s.needKey {
-		t.Fatal("应进入 resync")
-	}
-
-	// 中间再来几个 P 帧，仍处于 resync
-	v10 := buildMediaCmd(3, true, make([]byte, 1000), 10)
-	v10[0] = 0x07
-	s.handleChunk(v10, false)
-	if !s.needKey {
-		t.Fatal("关键帧未到，应仍在 resync")
-	}
-
-	// 关键帧（帧尾第 2 字节最低位为 1）结束 resync
-	v11 := buildMediaCmdKey(4, true, make([]byte, 1000), 11, true)
-	v11[0] = 0x05
-	s.handleChunk(v11, false)
-	if s.needKey {
-		t.Fatal("关键帧到达后应退出 resync")
+	// 消费端从 1 收到 3 就能发现中间少了 2
+	if d := int32(first.FrameNo - 1); d != 2 {
+		t.Fatalf("消费端应算出跳了 2，实际 %d", d)
 	}
 }
 
@@ -201,6 +192,6 @@ func newTestSession(t *testing.T) (*Session25, net.Conn) {
 		}
 	}()
 	s := NewSession25(srv, make([]byte, 8))
-	s.rawPkt = make(chan [2][]byte, 8)
+	s.rawPkt = make(chan Frame, 8)
 	return s, cli
 }
