@@ -1,4 +1,4 @@
-package main
+package lan
 
 // 临时调试输出：只在设置 QBB_DUMP 环境变量时生效。
 // 只记 NAL 类型、长度和时间戳，不记画面内容。

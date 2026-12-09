@@ -1,0 +1,28 @@
+tuyalan
+=======
+
+涂鸦 LAN 协议（TCP 6668 + KCP/UDP）的 Go 实现，用来和亲宝宝（涂鸦方案）
+摄像头在同一局域网内直连取流，不经过云端也不使用 TURN。
+
+来源
+----
+
+上游: thekoma/aventproxy 仓库的 avent-webrtc-bridge/pkg/lan 目录
+许可: MIT
+
+我们在其之上做过的修改
+----------------------
+
+- 媒体读缓冲从默认值加大到 1 MB，并给三类读取失败（读满缓冲、解密失败、
+  格式不符）加了计数和日志，不再静默跳过
+- KCP 消息长度字段的处理：len 已经不含 20 字节 HMAC，不再重复剥离
+- candidate 帧可以选择使用独立的 AES-GCM IV（--distinct-candidate-iv）
+- 加了临时的 NAL 级调试输出（dump_legacy.go），只在设置 QBB_DUMP 时生效
+
+历史
+----
+
+这个目录是通过 git filter-repo 从 lvxudong/qbb-grabber 导入的，
+保留了原来的提交记录，可以用下面的命令查看：
+
+    git log --oneline -- third_party/tuyalan

@@ -12,12 +12,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lvxudong/haima-grabber/internal/camera"
-	"github.com/lvxudong/haima-grabber/internal/media"
-	"github.com/lvxudong/haima-grabber/internal/publish"
-	"github.com/lvxudong/haima-grabber/internal/record"
-	"github.com/lvxudong/haima-grabber/internal/timeline"
-	"github.com/lvxudong/haima-grabber/tutk"
+	"github.com/lvxudong/cam-grabber/internal/camera"
+	"github.com/lvxudong/cam-grabber/internal/media"
+	"github.com/lvxudong/cam-grabber/internal/publish"
+	"github.com/lvxudong/cam-grabber/internal/record"
+	"github.com/lvxudong/cam-grabber/internal/timeline"
+	"github.com/lvxudong/cam-grabber/tutk"
 )
 
 func main() {

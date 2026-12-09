@@ -17,7 +17,7 @@ import (
 
 // frameInfoLen 是每帧末尾 FRAMEINFO 的字节数。
 // 上游 go2rtc 的小米分支按 32 处理，但这款设备的实测结果是 24，
-// 见 https://github.com/lvxudong/haima-grabber/issues/1
+// 见 https://github.com/lvxudong/cam-grabber/issues/1
 const frameInfoLen = 24
 
 // NewSession25 creates a new Session25 (TUTK protocol version >= 25).

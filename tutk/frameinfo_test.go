@@ -3,7 +3,7 @@ package tutk
 import (
 	"bytes"
 	"encoding/binary"
-	"github.com/lvxudong/haima-grabber/internal/media"
+	"github.com/lvxudong/cam-grabber/internal/media"
 	"net"
 	"testing"
 )

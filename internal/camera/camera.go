@@ -10,8 +10,8 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 
-	"github.com/lvxudong/haima-grabber/internal/gate"
-	"github.com/lvxudong/haima-grabber/internal/media"
+	"github.com/lvxudong/cam-grabber/internal/gate"
+	"github.com/lvxudong/cam-grabber/internal/media"
 )
 
 // Conn 是一次摄像头会话需要的最小接口（tutk.Conn 实现它；测试用假实现）。

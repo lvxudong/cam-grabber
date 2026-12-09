@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/lvxudong/haima-grabber/internal/media"
+	"github.com/lvxudong/cam-grabber/internal/media"
 )
 
 // RawFrame 是会话层重组完的一帧：载荷和帧尾分开，帧尾还没解析。

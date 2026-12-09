@@ -22,7 +22,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/lvxudong/haima-grabber/internal/media"
+	"github.com/lvxudong/cam-grabber/internal/media"
 )
 
 const (

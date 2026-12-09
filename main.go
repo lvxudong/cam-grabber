@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lvxudong/haima-grabber/internal/gate"
-	"github.com/lvxudong/haima-grabber/internal/media"
-	"github.com/lvxudong/haima-grabber/tutk"
+	"github.com/lvxudong/cam-grabber/internal/gate"
+	"github.com/lvxudong/cam-grabber/internal/media"
+	"github.com/lvxudong/cam-grabber/tutk"
 )
 
 // stripStartCode 去掉 Annex-B 起始码（3 或 4 字节）。

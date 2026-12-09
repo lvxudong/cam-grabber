@@ -14,8 +14,8 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtplpcm"
 	"github.com/cenkalti/backoff/v4"
 
-	"github.com/lvxudong/haima-grabber/internal/media"
-	"github.com/lvxudong/haima-grabber/internal/timeline"
+	"github.com/lvxudong/cam-grabber/internal/media"
+	"github.com/lvxudong/cam-grabber/internal/timeline"
 )
 
 // queueDepth 是排队等推流的帧数。满了说明推流跟不上，丢帧并计数。
