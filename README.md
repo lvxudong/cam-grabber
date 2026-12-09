@@ -93,3 +93,21 @@ IP 自动发现依赖 ARP 表，只在本机近期和摄像头通信过时才有
 ## License
 
 MIT
+
+## 音画同步验收
+
+「找离视频帧最近的音频帧」这个测法测不出同步——音频 50ms 一帧，最近的一帧必然在 25ms 以内，这是数据结构决定的，音频整体偏移 300ms 算出来也差不多。
+
+要测同步，必须用同一个物理事件：
+
+1. 在镜头前拍手，录 30 秒 MKV（`-c copy`，不要转码）
+2. 逐帧找出「双手合拢」那一帧，记下它的 PTS
+3. 在这段时间的音轨上找幅度峰值，记下它的 PTS
+4. 两者相减，绝对值应小于 100ms
+5. 换 3 个不同的时间点各做一次，避免偶然
+
+```bash
+ffmpeg -rtsp_transport tcp -i rtsp://127.0.0.1:18554/haima-src -c copy -t 30 clap.mkv
+ffmpeg -i clap.mkv -vf "select='between(t,12,14)',showinfo" -f null -   # 定位合掌帧
+ffmpeg -i clap.mkv -af "atrim=12:14,astats=metadata=1:reset=1,ametadata=print" -f null -  # 找峰值
+```
