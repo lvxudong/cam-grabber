@@ -157,6 +157,7 @@ func main() {
 	host := flag.String("host", "10.175.0.96", "摄像头 IP")
 	user := flag.String("user", "admin", "TUTK 账号")
 	queryOnly := flag.Bool("query", false, "只查询，不改设置")
+	baseline := flag.Duration("baseline", 0, "先空闲这么久再发命令，用来对比报文类型")
 	qualityList := flag.String("quality", "", "要试的 quality 档位，逗号分隔")
 	flag.Parse()
 
@@ -197,6 +198,11 @@ func main() {
 			}
 		}
 	}()
+
+	if *baseline > 0 {
+		fmt.Printf("== 空闲 %v，观察基线报文 ==\n", *baseline)
+		time.Sleep(*baseline)
+	}
 
 	fmt.Println("== 1. 设备信息 (0x0330) ==")
 	if d := ask(c, r, cmdDevInfo, cmdDevInfoAck, iocPayload(0), 2*time.Second); d != nil {

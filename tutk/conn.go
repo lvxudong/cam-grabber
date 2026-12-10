@@ -360,7 +360,9 @@ func (c *Conn) worker() {
 		pktsRecv++
 		tick(0)
 
-		switch c.handleMsg(buf[:n]) {
+		msg := c.handleMsg(buf[:n])
+		dumpUnknown(buf[:n], msg)
+		switch msg {
 		case msgUnknown:
 			// Silently ignore unknown messages
 		case msgError:
