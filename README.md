@@ -44,6 +44,70 @@ tools/             capinfo、replay、e2e、qbbdump
 
 两个可执行文件是独立的，一个进程崩了不影响另一个，各自由 launchd 守护。
 
+## 两台摄像头的色彩范围不同（已知问题）
+
+**接入新摄像头时，`pix_fmt` 和 `color_range` 要和分辨率、帧率一起查：**
+
+```bash
+for s in haima-src qbb-src haima qbb; do
+  printf "%-10s " $s
+  ffprobe -v error -rtsp_transport tcp -select_streams v \
+    -show_entries stream=pix_fmt,color_range -of csv=p=0 rtsp://127.0.0.1:18554/$s
+done
+```
+
+实测结果：
+
+| 流 | pix_fmt | color_range |
+|---|---|---|
+| `haima-src` | `yuvj420p` | **pc（full，0-255）** |
+| `qbb-src` | `yuv420p` | **tv（limited，16-235）** |
+| `haima` | `yuvj420p` | pc |
+| `qbb` | `yuv420p` | tv |
+
+**这是摄像头自己的编码设置，转码链路原样保留。**
+
+### 现象：HomeKit 的 snapshot 会发黑
+
+从直播界面退回主界面时，主界面的 snapshot 会变成**退出那一帧的黑化版**，等 snapshot 刷新才恢复。**qbb 没有这个问题**，因为它是 limited range。
+
+**原因**：HomeKit 拿直播最后一帧做 snapshot 时按 limited 解。`haima` 的 full range 数据被当成 limited 展开，暗部被压死（实测暗部占比从 5% 涨到 7%，相对增加 40%）。
+
+### 为什么不修
+
+**能修，但只能用 CPU。** 把 `haima` / `haima-sub` 两路改成：
+
+```
+-vf zscale=rangein=full:range=limited,format=yuv420p[,scale=W:H]
+```
+
+**实测 CPU 代价：**
+
+| 配置 | 四路合计 |
+|---|---|
+| 现在（纯 GPU） | **17.7%** |
+| 加 range 转换 | **约 47%** |
+
+**原因：`zscale` / `scale` 只能用 CPU，帧要从 GPU 下载回内存，转换完再传回去编码。`-hwaccel_output_format videotoolbox_vld` 也因此用不了（和 CPU 滤镜不兼容）。**
+
+### 硬件做不了
+
+**`scale_vt` 是唯一的 VideoToolbox 滤镜，它只有 `w` / `h` / `color_matrix` / `color_primaries` / `color_transfer`——没有 `in_range` / `out_range`。**
+
+**这三个色彩参数是「色彩空间定义」，不是「范围映射」。** 实测加 `color_matrix=bt709` 之后输出仍然是 `yuv420p(pc)`。
+
+**更根本的限制：这个 ffmpeg 里 VideoToolbox 只有一个像素格式 `videotoolbox_vld`，没有 full-range 变体。** 底层 `CVPixelFormat` 确实区分 `420YpCbCr8BiPlanarFullRange` 和 `...VideoRange`，但 ffmpeg 的 vt 滤镜只接了后者。
+
+**改 SPS 里 VUI 的 `video_full_range_flag` 也没用**——那只是告诉解码器「这是什么范围」，不改变像素值，而 HomeKit 恰好就是忽略了这个标记。
+
+### 如果必须修，可选的方向
+
+1. **只转 HomeKit 实际用的那一路** —— 成本减半，但要先确认哪一路影响 snapshot
+2. **先转一次再分发** —— 起一路 `haima-ranged` 做一次 range 转换（硬件 HEVC 编码），两路从它拉流。省掉一次下载往返，但多一次 HEVC 重编码，画质会掉
+3. **改 Scrypted** —— 在它那边处理，不占本机 CPU
+
+**当前选择：不修。snapshot 偶尔发黑比 30% 的常驻 CPU 划算。**
+
 ## 自动发现
 
 两个程序都可以不写死 IP：按设备身份（TUTK 用 UID，涂鸦用 devId）在局域网里找摄像头当前的 IP。**只用协议自带的发现机制，不扫网段，不调用外部命令。**

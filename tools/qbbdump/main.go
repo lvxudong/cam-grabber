@@ -40,8 +40,8 @@ func main() {
 	if devID == "" || localKey == "" || password == "" || uid == "" {
 		log.Fatal("需要环境变量 QBB_DEV_ID / QBB_LOCAL_KEY / QBB_PASSWORD / QBB_UID")
 	}
-	if os.Getenv("QBB_MEDIA_DUMP") == "" {
-		log.Fatal("需要设置 QBB_MEDIA_DUMP=/path/to/q.log")
+	if os.Getenv("QBB_MEDIA_DUMP") == "" && os.Getenv("QBB_CTRL_DUMP") == "" {
+		log.Fatal("需要设置 QBB_MEDIA_DUMP 或 QBB_CTRL_DUMP")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
