@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -311,8 +312,19 @@ func (c *Client) drainControl(ctx context.Context, control io.Reader) {
 	if c.cfg.OnControl != nil {
 		sink = byteCounter(c.cfg.OnControl)
 	}
+	if os.Getenv("QBB_CTRL_DUMP") != "" {
+		sink = ctrlDumper{}
+	}
 	_, err := io.Copy(sink, control)
 	c.fail(ctx, fmt.Errorf("lan: control conversation: %w", err))
+}
+
+// ctrlDumper 把控制通道的消息写到 QBB_CTRL_DUMP 指定的文件。临时调试用。
+type ctrlDumper struct{}
+
+func (ctrlDumper) Write(p []byte) (int, error) {
+	dumpControl(p)
+	return len(p), nil
 }
 
 // byteCounter discards what it is given and reports how much.

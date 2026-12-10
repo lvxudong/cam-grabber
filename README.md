@@ -136,9 +136,9 @@ streams:
   qbb-src:
 
   # 主流保持摄像头原始分辨率，只有 sub 流缩放
-  haima: "exec:/opt/homebrew/bin/ffmpeg -nostdin -loglevel error -probesize 500000 -analyzeduration 500000 -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld -rtsp_transport tcp -i rtsp://127.0.0.1:18554/haima-src -c:v h264_videotoolbox -profile:v high -b:v 5M -maxrate 8M -bufsize 2M -force_key_frames expr:gte(t,n_forced*2) -g 50 -realtime 1 -prio_speed 1 -c:a aac -b:a 64k -ar 16000 -ac 1 -fflags +genpts -f mpegts -"
+  haima: "exec:/opt/homebrew/bin/ffmpeg -nostdin -loglevel error -probesize 500000 -analyzeduration 500000 -hwaccel videotoolbox -rtsp_transport tcp -i rtsp://127.0.0.1:18554/haima-src -vf zscale=rangein=full:range=limited,format=yuv420p -c:v h264_videotoolbox -profile:v high -b:v 5M -maxrate 8M -bufsize 2M -force_key_frames expr:gte(t,n_forced*2) -g 50 -realtime 1 -prio_speed 1 -c:a aac -b:a 64k -ar 16000 -ac 1 -fflags +genpts -f mpegts -"
 
-  haima-sub: "exec:/opt/homebrew/bin/ffmpeg -nostdin -loglevel error -probesize 500000 -analyzeduration 500000 -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld -rtsp_transport tcp -i rtsp://127.0.0.1:18554/haima-src -vf scale_vt=w=1280:h=720 -c:v h264_videotoolbox -profile:v high -b:v 1M -maxrate 1500k -bufsize 2M -force_key_frames expr:gte(t,n_forced*2) -g 50 -realtime 1 -prio_speed 1 -c:a aac -b:a 48k -ar 16000 -ac 1 -fflags +genpts -f mpegts -"
+  haima-sub: "exec:/opt/homebrew/bin/ffmpeg -nostdin -loglevel error -probesize 500000 -analyzeduration 500000 -hwaccel videotoolbox -rtsp_transport tcp -i rtsp://127.0.0.1:18554/haima-src -vf zscale=rangein=full:range=limited,format=yuv420p,scale=1280:720 -c:v h264_videotoolbox -profile:v high -b:v 1M -maxrate 1500k -bufsize 2M -force_key_frames expr:gte(t,n_forced*2) -g 50 -realtime 1 -prio_speed 1 -c:a aac -b:a 48k -ar 16000 -ac 1 -fflags +genpts -f mpegts -"
 
   qbb: "exec:/opt/homebrew/bin/ffmpeg -nostdin -loglevel error -probesize 500000 -analyzeduration 500000 -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld -rtsp_transport tcp -i rtsp://127.0.0.1:18554/qbb-src -c:v h264_videotoolbox -profile:v high -b:v 12M -maxrate 16M -bufsize 4M -force_key_frames expr:gte(t,n_forced*2) -g 50 -realtime 1 -prio_speed 1 -c:a aac -b:a 64k -ar 16000 -ac 1 -fflags +genpts -f mpegts -"
 
